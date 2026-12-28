@@ -58,10 +58,13 @@ class RoomRecord:
 
     is_scanning: bool = False
     is_name_hidden: bool = False
+    is_not_found_in_clans: bool = False
     is_suspected_bot: bool = False
     status_message: str = "Жду скан"
     error_message: Optional[str] = None
     bot_message: Optional[str] = None
+    search_diagnostic: Optional[str] = None
+    royale_api_url: Optional[str] = None
     last_scan_result: Optional[GeminiScanResult] = None
     last_scan_duration_ms: Optional[int] = None
     enemy_last_battle_time: Optional[str] = None
@@ -175,10 +178,13 @@ class RoomRecord:
             detected_mode_raw=self.detected_mode_raw,
             is_scanning=self.is_scanning,
             is_name_hidden=self.is_name_hidden,
+            is_not_found_in_clans=self.is_not_found_in_clans,
             is_suspected_bot=self.is_suspected_bot,
             status_message=self.status_message,
             error_message=self.error_message,
             bot_message=self.bot_message,
+            search_diagnostic=self.search_diagnostic,
+            royale_api_url=self.royale_api_url,
             last_scan_result=self.last_scan_result,
             last_scan_duration_ms=self.last_scan_duration_ms,
             enemy_last_battle_age=enemy_age,

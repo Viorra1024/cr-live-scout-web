@@ -257,10 +257,13 @@ class RoomStatePublic(BaseModel):
     detected_mode_raw: Optional[str] = None
     is_scanning: bool = False
     is_name_hidden: bool = False
+    is_not_found_in_clans: bool = False
     is_suspected_bot: bool = False
     status_message: str = "Жду скан"
     error_message: Optional[str] = None
     bot_message: Optional[str] = None
+    search_diagnostic: Optional[str] = None
+    royale_api_url: Optional[str] = None
     last_scan_result: Optional[GeminiScanResult] = None
     last_scan_duration_ms: Optional[int] = None
     enemy_last_battle_age: Optional[str] = None

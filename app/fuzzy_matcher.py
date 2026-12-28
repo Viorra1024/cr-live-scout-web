@@ -6,10 +6,75 @@ from typing import Optional
 from .models import ClanCandidate, ClanMemberMatch, PolLeaderboardEntry
 
 _WS_RE = re.compile(r"[\s\u200B-\u200D\uFEFF]+")
+_CYRILLIC_HOMOGLYPHS = {
+    "А": "A", "а": "a",
+    "В": "B",
+    "С": "C", "с": "c",
+    "Е": "E", "е": "e",
+    "Н": "H",
+    "К": "K", "к": "k",
+    "М": "M",
+    "О": "O", "о": "o",
+    "Р": "P", "р": "p",
+    "Т": "T",
+    "Х": "X", "х": "x",
+}
+
+
+def _is_cyrillic(ch: str) -> bool:
+    return "\u0400" <= ch <= "\u04FF"
+
+
+def _is_latin(ch: str) -> bool:
+    return ("A" <= ch <= "Z") or ("a" <= ch <= "z")
+
+
+def normalize_homoglyphs(raw: str) -> str:
+    """Replaces Cyrillic homoglyphs with Latin ASCII for Latin/mixed/ambiguous strings (e.g. Р.Е.К.К.А -> P.E.K.K.A)."""
+    trimmed = (raw or "").strip()
+    if not trimmed:
+        return ""
+    has_latin = any(_is_latin(ch) for ch in trimmed)
+    has_unambiguous_cyr = any(_is_cyrillic(ch) and ch not in _CYRILLIC_HOMOGLYPHS for ch in trimmed)
+    if has_unambiguous_cyr and not has_latin:
+        return trimmed
+    return "".join(_CYRILLIC_HOMOGLYPHS.get(ch, ch) for ch in trimmed)
+
+
+def detect_script_tag(raw: str, normalized: str) -> str:
+    if (raw or "").strip() != (normalized or "").strip():
+        return "MIX→LAT"
+    has_lat = any(_is_latin(ch) for ch in normalized)
+    has_cyr = any(_is_cyrillic(ch) for ch in normalized)
+    if has_lat and has_cyr:
+        return "MIX"
+    if has_lat:
+        return "LAT"
+    if has_cyr:
+        return "CYR"
+    return "SYM"
+
+
+def build_clan_search_variants(clan_name: str) -> list[str]:
+    base = (clan_name or "").strip()
+    if not base:
+        return []
+    variants: list[str] = [base]
+    if "." in base or "·" in base:
+        if not base.endswith("."):
+            variants.append(f"{base}.")
+        else:
+            no_trail = base.rstrip(".")
+            if len(no_trail) >= 3 and no_trail not in variants:
+                variants.append(no_trail)
+        no_dots = base.replace(".", "").replace("·", "").strip()
+        if len(no_dots) >= 3 and no_dots not in variants:
+            variants.append(no_dots)
+    return variants
 
 
 def normalize_for_match(raw: str) -> str:
-    return _WS_RE.sub("", (raw or "").strip().lower())
+    return _WS_RE.sub("", normalize_homoglyphs(raw).lower())
 
 
 def levenshtein_distance(a: str, b: str) -> int:

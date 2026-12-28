@@ -436,6 +436,19 @@
       </div>
     </details>
 
+    <!-- Fallback: Not Found in Clans (RoyaleAPI + Paste #tag) -->
+    <div id="fallbackSearchBox" class="advisor" style="display:none;background:rgba(37,99,235,0.14);border-color:rgba(96,165,250,0.6);">
+      <div style="width:100%;">
+        <div style="font-weight:800;color:#93c5fd;font-size:14px;">🔎 Не найден в кланах</div>
+        <div id="fallbackDiagText" style="font-size:12px;color:#cbd5e1;margin:4px 0 9px;"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <a id="fallbackRapiLink" href="#" target="_blank" rel="noopener" class="btn primary" style="text-decoration:none;">🔎 Искать на RoyaleAPI</a>
+          <input id="manualTagInput" placeholder="Вставьте #тег или ссылку RoyaleAPI" style="flex:1;min-width:170px;background:#0b1222;border:1px solid var(--border);border-radius:10px;color:#fff;padding:8px 10px;font-size:13px;" />
+          <button class="btn" onclick="lookupManualTag()">Найти по #тегу</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Duel Advisor -->
     <div id="advisorBox" class="advisor" style="display:none;"></div>
 
@@ -687,6 +700,11 @@
       }
       if (roomState.is_name_hidden) {
         drawPlaceholderBanner('🙈 Ник скрыт режимом', 'Повторите скан после раскрытия ника', '#facc15');
+        return;
+      }
+      if (roomState.is_not_found_in_clans) {
+        const opp = roomState.last_scan_result?.opponent_name || 'Игрок';
+        drawPlaceholderBanner('🔎 Не найден в кланах: ' + opp, (roomState.search_diagnostic || 'Откройте RoyaleAPI в пульте').slice(0, 74), '#93c5fd');
         return;
       }
       if (roomState.is_suspected_bot) {
@@ -1023,6 +1041,22 @@
         sw.innerHTML = '';
       }
 
+      // Fallback: Not found in clans (RoyaleAPI + #tag)
+      const fb = document.getElementById('fallbackSearchBox');
+      if (st.is_not_found_in_clans) {
+        fb.style.display = 'flex';
+        document.getElementById('fallbackDiagText').textContent = st.search_diagnostic || st.bot_message || 'Не найден в кланах';
+        const link = document.getElementById('fallbackRapiLink');
+        if (st.royale_api_url) {
+          link.href = st.royale_api_url;
+          link.style.display = 'inline-flex';
+        } else {
+          link.style.display = 'none';
+        }
+      } else {
+        fb.style.display = 'none';
+      }
+
       // Advisor
       const adv = document.getElementById('advisorBox');
       if (st.duel_recommendation) {
@@ -1149,6 +1183,26 @@
     async function resetDuel() {
       const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/reset-duel`, { method: 'POST' });
       if (r.ok) { applyState(await r.json()); toast('Отметки сброшены'); }
+    }
+
+    async function lookupManualTag() {
+      const inp = document.getElementById('manualTagInput');
+      const tag = (inp?.value || '').trim();
+      if (!tag) { toast('Вставьте #тег игрока'); return; }
+      toast('Загружаем игрока...');
+      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/lookup-tag`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tag }),
+      });
+      if (r.ok) {
+        applyState(await r.json());
+        if (inp) inp.value = '';
+        toast('Игрок загружен!');
+      } else {
+        const e = await r.json().catch(() => ({}));
+        toast(e.detail || 'Не удалось загрузить тег');
+      }
     }
 
     async function clearRoom() {

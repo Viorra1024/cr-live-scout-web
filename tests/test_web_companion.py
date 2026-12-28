@@ -227,3 +227,29 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
     assert "webkitEnterFullscreen" in r_ui.text
 
     store._rooms.pop("iosroom", None)
+
+
+def test_homoglyphs_clan_variants_and_royaleapi_fallback():
+    from app.fuzzy_matcher import build_clan_search_variants, detect_script_tag, normalize_homoglyphs
+    from app.supercell_client import (
+        extract_tag_from_text,
+        parse_royaleapi_search_html,
+        pick_best_royaleapi_candidate,
+    )
+
+    assert normalize_homoglyphs("Р.Е.К.К.А") == "P.E.K.K.A"
+    assert normalize_homoglyphs("ЕLТоritо") == "ELTorito"
+    assert normalize_homoglyphs("Русские Волки") == "Русские Волки"
+    assert detect_script_tag("Р.Е.К.К.А", "P.E.K.K.A") == "MIX→LAT"
+    assert build_clan_search_variants("P.E.K.K.A") == ["P.E.K.K.A", "P.E.K.K.A.", "PEKKA"]
+
+    html = (
+        '<a href="/player/999GGG">ELTorito</a><a href="/clan/888GG">Other</a>'
+        '<a href="/player/2PP89Q">ELTorito</a><a href="/clan/222GY">P.E.K.K.A</a>'
+    )
+    cands = parse_royaleapi_search_html(html)
+    assert len(cands) == 2
+    best = pick_best_royaleapi_candidate("ELTorito", "P.E.K.K.A", cands)
+    assert best is not None and best["tag"] == "#2PP89Q"
+    assert extract_tag_from_text("https://royaleapi.com/player/2pp89q") == "#2PP89Q"
+

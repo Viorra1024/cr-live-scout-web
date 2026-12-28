@@ -338,6 +338,30 @@ async def scan_screenshot(
         rec.is_scanning = False
         rec.scan_seq += 1
 
+        if enemy_res["status"] == "not_found_in_clans":
+            rec.enemy_match = None
+            rec.enemy_profile = None
+            rec.enemy_decks = []
+            rec.enemy_deck_statuses = {}
+            rec.enemy_last_battle_time = None
+            rec.enemy_search_source = None
+            rec.is_not_found_in_clans = True
+            rec.is_suspected_bot = False
+            rec.search_diagnostic = enemy_res["reason"]
+            rec.royale_api_url = enemy_res.get("royale_api_url")
+            rec.bot_message = enemy_res["reason"]
+            rec.status_message = f"Не найден в кланах ({enemy_res['reason']})"
+            public = store.publish(rec)
+            return {
+                "ok": True,
+                "room_id": rid,
+                "is_bot": False,
+                "not_found_in_clans": True,
+                "royale_api_url": rec.royale_api_url,
+                "summary": f"🔎 Не найден в кланах: {enemy_res['searched_name']}",
+                "state": public.model_dump(),
+            }
+
         if enemy_res["status"] == "bot":
             rec.enemy_match = None
             rec.enemy_profile = None
@@ -345,7 +369,10 @@ async def scan_screenshot(
             rec.enemy_deck_statuses = {}
             rec.enemy_last_battle_time = None
             rec.enemy_search_source = None
+            rec.is_not_found_in_clans = False
             rec.is_suspected_bot = True
+            rec.search_diagnostic = enemy_res["reason"]
+            rec.royale_api_url = enemy_res.get("royale_api_url")
             rec.bot_message = enemy_res["reason"]
             rec.status_message = enemy_res["reason"]
             public = store.publish(rec)
@@ -364,7 +391,10 @@ async def scan_screenshot(
         rec.active_enemy_deck_index = 0
         rec.enemy_last_battle_time = enemy_res.get("last_battle_time")
         rec.enemy_search_source = enemy_res.get("search_source")
+        rec.is_not_found_in_clans = False
         rec.is_suspected_bot = False
+        rec.search_diagnostic = None
+        rec.royale_api_url = None
         rec.bot_message = None
 
         public = store.publish(rec)
@@ -395,3 +425,37 @@ async def scan_screenshot(
         rec.status_message = f"Ошибка: {exc}"
         store.publish(rec)
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+class TagLookupBody(BaseModel):
+    tag: str
+
+
+@app.post("/api/rooms/{room_id}/lookup-tag")
+async def lookup_enemy_by_tag(room_id: str, body: TagLookupBody) -> dict[str, Any]:
+    rec = store.get_or_create(room_id)
+    token = rec.effective_supercell_token()
+    if not token:
+        raise HTTPException(status_code=400, detail="Не задан SUPERCELL_API_TOKEN")
+    try:
+        found = await supercell_client.fetch_opponent_by_tag(
+            rec.effective_base_url(), token, body.tag, rec.effective_mode
+        )
+        rec.enemy_match = found["match"]
+        rec.enemy_profile = found["profile"]
+        rec.enemy_decks = found["decks"]
+        rec.enemy_deck_statuses = {i: DeckDuelStatus.AVAILABLE for i in range(len(rec.enemy_decks))}
+        rec.active_enemy_deck_index = 0
+        rec.enemy_last_battle_time = found.get("last_battle_time")
+        rec.enemy_search_source = found.get("search_source")
+        rec.is_name_hidden = False
+        rec.is_not_found_in_clans = False
+        rec.is_suspected_bot = False
+        rec.search_diagnostic = None
+        rec.royale_api_url = None
+        rec.error_message = None
+        rec.scan_seq += 1
+        rec.status_message = f"Загружен {rec.enemy_profile.name} ({rec.enemy_profile.tag})"
+        return store.publish(rec).model_dump()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

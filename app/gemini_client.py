@@ -46,6 +46,8 @@ OCR_PROMPT = (
     '{"opponent_name": "", "clan_name": "", "trophies": null, "league_medals": null, "name_hidden": false, "detected_mode": "clan_war"}\n'
     "Rules:\n"
     "- Preserve exact spelling, symbols, spaces, and capitalization of opponent_name and clan_name.\n"
+    "- If characters could visually be either Latin or Cyrillic (e.g. P.E.K.K.A, E, o, A, C, T, H, X, M, K, B), "
+    "default to Latin (ASCII) unless the rest of the word is clearly Russian/Cyrillic.\n"
     '- If clan name is missing or "No Clan", set "clan_name": "".\n'
     "- trophies and league_medals must be integers or null."
 )
