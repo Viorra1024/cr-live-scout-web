@@ -340,6 +340,7 @@
       <div class="pip-hint">
         Смахни вверх — окно останется поверх игры (дальше только фоновые сканы Back Tap)
       </div>
+      <div id="pipErrorBanner" style="display:none;margin-top:8px;padding:8px 11px;border-radius:10px;background:#3b1922;border:1px solid #f87171;color:#fecaca;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;"></div>
 
       <div class="pip-preview-wrap">
         <canvas id="pipCanvas" width="960" height="180"></canvas>
@@ -350,7 +351,7 @@
           </button>
         </div>
       </div>
-      <video id="pipVideo" muted playsinline autoplay loop></video>
+      <video id="pipVideo" muted playsinline webkit-playsinline autoplay></video>
     </section>
 
     <!-- Expandable: Window Appearance & Sound -->
@@ -638,6 +639,16 @@
       ctx.textAlign = 'left';
     }
 
+    let canvasPulseOn = true;
+
+    function drawLivePulseDot(w) {
+      // Subtle blinking dot every 700ms so iOS WebKit always receives fresh active video frames
+      ctx.beginPath();
+      ctx.arc(w - 14, 14, 4, 0, Math.PI * 2);
+      ctx.fillStyle = canvasPulseOn ? 'rgba(74, 222, 128, 0.85)' : 'rgba(74, 222, 128, 0.22)';
+      ctx.fill();
+    }
+
     function drawPlaceholderBanner(title, subtitle, accentColor) {
       const w = canvas.width, h = canvas.height;
       ctx.fillStyle = '#0f172a';
@@ -646,6 +657,8 @@
       ctx.lineWidth = 2;
       ctx.strokeStyle = '#26354d';
       ctx.stroke();
+
+      drawLivePulseDot(w);
 
       ctx.fillStyle = accentColor || '#60a5fa';
       ctx.font = '800 22px -apple-system, sans-serif';
@@ -698,6 +711,8 @@
       ctx.strokeStyle = '#283750';
       ctx.stroke();
 
+      drawLivePulseDot(w);
+
       const idx = Math.max(0, Math.min(roomState.active_enemy_deck_index || 0, roomState.enemy_decks.length - 1));
       const deck = roomState.enemy_decks[idx];
       const enemyName = (roomState.enemy_profile?.name || 'Враг').slice(0, 16);
@@ -719,7 +734,7 @@
       if (chances.length && roomState.config?.show_my_war_win_pct) {
         const vals = chances.map((c) => c.win_chance_percent);
         const best = Math.max(...vals), worst = Math.min(...vals);
-        let rx = w - 14;
+        let rx = w - 26;
         ctx.font = '800 13px -apple-system, sans-serif';
         ctx.textAlign = 'right';
         for (let i = chances.length - 1; i >= 0; i--) {
@@ -754,69 +769,132 @@
       }
     }
 
-    /* ---------- iOS Safari & Desktop PiP Launchers ---------- */
-    async function startPipWindow() {
-      unlockAudio();
+    function formatErr(err) {
+      if (!err) return 'UnknownError: пустая ошибка';
+      const name = err.name || 'Error';
+      const msg = err.message || String(err);
+      return `${name}: ${msg}`;
+    }
+
+    function showPipError(stage, err) {
+      const text = `[${stage}] ${formatErr(err)}`;
+      const banner = document.getElementById('pipErrorBanner');
+      if (banner) {
+        banner.textContent = text;
+        banner.style.display = 'block';
+      }
+      toast(text);
+    }
+
+    function clearPipError() {
+      const banner = document.getElementById('pipErrorBanner');
+      if (banner) {
+        banner.textContent = '';
+        banner.style.display = 'none';
+      }
+    }
+
+    /* ---------- Pre-initialize Canvas -> Video MediaStream on page load ---------- */
+    function initPrewarmedCanvasStream() {
       drawPipCanvas();
-      usingMp4Fallback = false;
-
+      if (typeof canvas.captureStream !== 'function') {
+        return;
+      }
       try {
-        if (typeof canvas.captureStream === 'function') {
-          if (!canvasStream) {
-            canvasStream = canvas.captureStream(2);
-            video.srcObject = canvasStream;
-          }
-          await video.play();
-        } else {
-          return await startMp4FallbackPip();
+        canvasStream = canvas.captureStream(2);
+        video.muted = true;
+        video.playsInline = true;
+        video.srcObject = canvasStream;
+        const p = video.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => { /* iOS may wait for first user gesture */ });
         }
+      } catch (err) {
+        showPipError('initStream', err);
+      }
+    }
 
-        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
-          await video.requestPictureInPicture();
-          toast('PiP-окно запущено');
-          return;
-        }
+    /* ---------- Synchronous iOS Safari & Desktop PiP Launchers (NO async/await before PiP) ---------- */
+    function enterPipOrFullscreenSync(stageLabel) {
+      try {
         if (typeof video.webkitSetPresentationMode === 'function' &&
-            video.webkitSupportsPresentationMode &&
-            video.webkitSupportsPresentationMode('picture-in-picture')) {
+            (!video.webkitSupportsPresentationMode || video.webkitSupportsPresentationMode('picture-in-picture'))) {
           video.webkitSetPresentationMode('picture-in-picture');
           toast('PiP-окно запущено');
           return;
         }
         if (typeof video.webkitEnterFullscreen === 'function') {
           video.webkitEnterFullscreen();
-          toast('Смахните вверх для закрепления PiP поверх игры');
+          toast('Смахните вверх — окно останется поверх игры');
           return;
         }
-        toast('Откройте в Safari на iPhone/iPad для системного PiP');
+        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+          const pipPromise = video.requestPictureInPicture();
+          if (pipPromise && typeof pipPromise.then === 'function') {
+            pipPromise
+              .then(() => toast('PiP-окно запущено'))
+              .catch((e) => showPipError(stageLabel + '.requestPiP', e));
+          }
+          return;
+        }
+        showPipError(stageLabel, new Error('Браузер не поддерживает webkitSetPresentationMode / webkitEnterFullscreen / requestPictureInPicture'));
       } catch (err) {
-        console.warn('captureStream PiP failed, trying MP4 fallback:', err);
-        await startMp4FallbackPip();
+        showPipError(stageLabel, err);
       }
     }
 
-    async function startMp4FallbackPip() {
+    function startPipWindow() {
+      clearPipError();
+      unlockAudio();
+      drawPipCanvas();
+      usingMp4Fallback = false;
+
+      if (typeof canvas.captureStream !== 'function') {
+        showPipError('captureStream', new Error('canvas.captureStream не поддерживается в этом браузере'));
+        return;
+      }
+
+      try {
+        if (!canvasStream || video.srcObject !== canvasStream) {
+          canvasStream = canvasStream || canvas.captureStream(2);
+          video.removeAttribute('src');
+          video.srcObject = canvasStream;
+        }
+        video.muted = true;
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((e) => showPipError('video.play', e));
+        }
+        enterPipOrFullscreenSync('PiP');
+      } catch (err) {
+        showPipError('startPipWindow', err);
+      }
+    }
+
+    function startMp4FallbackPip() {
+      clearPipError();
       unlockAudio();
       usingMp4Fallback = true;
-      video.srcObject = null;
-      video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${Date.now()}`;
       try {
-        await video.play();
-        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
-          await video.requestPictureInPicture();
-        } else if (typeof video.webkitSetPresentationMode === 'function') {
-          video.webkitSetPresentationMode('picture-in-picture');
-        } else if (typeof video.webkitEnterFullscreen === 'function') {
-          video.webkitEnterFullscreen();
+        video.srcObject = null;
+        video.loop = true;
+        video.muted = true;
+        video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${Date.now()}`;
+        const playPromise = video.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((e) => showPipError('mp4.play', e));
         }
-        toast('Запущен резервный MP4 PiP');
-      } catch (e) {
-        toast('Нажмите ещё раз для запуска видео-потока');
+        enterPipOrFullscreenSync('mp4PiP');
+      } catch (err) {
+        showPipError('startMp4FallbackPip', err);
       }
     }
 
-    // Keep canvas stream ticking gently at 1 Hz so iOS Safari never freezes the MediaStream
-    setInterval(() => { drawPipCanvas(); }, 1000);
+    // Light redraw every 700ms (toggles subtle pulse dot) so iOS WebKit always has active frames
+    setInterval(() => {
+      canvasPulseOn = !canvasPulseOn;
+      drawPipCanvas();
+    }, 700);
 
     /* ---------- Page Rendering ---------- */
     function esc(s) {
@@ -1108,7 +1186,7 @@
       }
     });
 
-    drawPipCanvas();
+    initPrewarmedCanvasStream();
     fetchState();
     connectSSE();
   </script>
