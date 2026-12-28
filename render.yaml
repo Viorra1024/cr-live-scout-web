@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: cr-live-scout-web
+    name: cr-live-scout-pip
     runtime: docker
     plan: free
     healthCheckPath: /api/health

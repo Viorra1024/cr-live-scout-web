@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import time
-from typing import Any
+from typing import Any, Optional
 
 import httpx
 
@@ -12,6 +13,7 @@ from .models import GeminiScanResult
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODEL_CACHE_TTL_SEC = 15 * 60
+OCR_CACHE_TTL_SEC = 60.0
 FALLBACK_MODELS = [
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
@@ -24,24 +26,28 @@ _EXCLUDED_TOKENS = (
 )
 _VERSION_RE = re.compile(r"gemini-(\d+)(?:\.(\d+))?")
 _FENCE_RE = re.compile(r"```(?:json)?", re.IGNORECASE)
+_ALLOWED_DETECTED_MODES = {"league", "ladder", "clan_war", "tournament", "challenge"}
 
 OCR_PROMPT = (
     "Analyze this top-screen crop from a Clash Royale match or loading screen.\n"
     "Where to look:\n"
-    "- Look in the TOP-LEFT corner, BELOW the iOS/Android system status bar (clock, battery, Dynamic Island) "
-    'and BELOW any "Sharing screen" / screen-casting pill or bar.\n'
+    "- Look in the TOP-LEFT corner, BELOW the iOS/Android system status bar (clock, battery, Dynamic Island, PiP) "
+    'and BELOW any "Sharing screen" pill.\n'
     "- Ignore all system status bar text.\n"
     "- The OPPONENT'S nickname is in the top-left of the Clash Royale HUD; its font may be colorful, metallic, "
-    "or gradient (e.g., Pass Royale gold/rainbow gradient) with a dark outline.\n"
-    "- The OPPONENT'S clan name is written in smaller WHITE text directly BELOW the opponent's nickname "
-    "(ignore the small clan shield icon next to it).\n"
-    "- Also extract the opponent's trophy count if visible.\n"
-    "Return ONLY strict valid JSON matching this exact schema, without markdown fences or extra text:\n"
-    '{"opponent_name": "", "clan_name": "", "opponent_trophies": null}\n'
+    "or gradient (Pass Royale gold/rainbow) with a dark outline.\n"
+    "- The OPPONENT'S clan name is in smaller WHITE text directly BELOW the nickname (ignore the shield icon).\n"
+    "- Extract trophies (Trophy Road) OR league_medals (Path of Legends / Ultimate Champion purple/gold medal rating) if visible.\n"
+    '- Set "name_hidden": true ONLY if the game mode explicitly hides the opponent nickname (e.g. "???", "Opponent", "Противник").\n'
+    '- Detect the match mode ("detected_mode") from visual cues (medals/league badge -> "league", trophy icon -> "ladder", '
+    'duel crowns/colosseum/boat/clan war -> "clan_war", tournament icon -> "tournament", challenge/level-11 cap -> "challenge"). '
+    'Use one of: "league", "ladder", "clan_war", "tournament", "challenge".\n'
+    "Return ONLY strict valid JSON matching this exact schema, without markdown fences:\n"
+    '{"opponent_name": "", "clan_name": "", "trophies": null, "league_medals": null, "name_hidden": false, "detected_mode": "clan_war"}\n'
     "Rules:\n"
     "- Preserve exact spelling, symbols, spaces, and capitalization of opponent_name and clan_name.\n"
     '- If clan name is missing or "No Clan", set "clan_name": "".\n'
-    "- opponent_trophies must be an integer or null if not visible."
+    "- trophies and league_medals must be integers or null."
 )
 
 
@@ -72,8 +78,7 @@ def parse_and_rank_models(data: dict[str, Any]) -> list[str]:
     for obj in models:
         if not isinstance(obj, dict):
             continue
-        raw_name = str(obj.get("name") or "")
-        model_id = raw_name.removeprefix("models/").strip()
+        model_id = str(obj.get("name") or "").removeprefix("models/").strip()
         if not model_id:
             continue
         methods = obj.get("supportedGenerationMethods") or []
@@ -85,7 +90,6 @@ def parse_and_rank_models(data: dict[str, Any]) -> list[str]:
         if any(tok in low for tok in _EXCLUDED_TOKENS):
             continue
         candidates.append(model_id)
-
     candidates.sort(key=lambda mid: (-model_priority_score(mid), len(mid)))
     return candidates
 
@@ -97,8 +101,21 @@ def extract_candidate_text(data: dict[str, Any]) -> str:
     first = candidates[0] if isinstance(candidates[0], dict) else {}
     content = first.get("content") if isinstance(first.get("content"), dict) else {}
     parts = content.get("parts") if isinstance(content.get("parts"), list) else []
-    chunks = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
-    return "".join(chunks).strip()
+    return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")).strip()
+
+
+def _opt_int(obj: dict[str, Any], *keys: str) -> Optional[int]:
+    for k in keys:
+        val = obj.get(k)
+        if val is None or isinstance(val, bool):
+            continue
+        if isinstance(val, (int, float)):
+            return int(val)
+        if isinstance(val, str):
+            digits = "".join(ch for ch in val if ch.isdigit())
+            if digits:
+                return int(digits)
+    return None
 
 
 def parse_scan_json(raw_text: str, model_used: str) -> GeminiScanResult:
@@ -118,18 +135,25 @@ def parse_scan_json(raw_text: str, model_used: str) -> GeminiScanResult:
 
     opponent_name = str(obj.get("opponent_name") or "").strip()
     clan_name = str(obj.get("clan_name") or "").strip()
-    raw_trophies = obj.get("opponent_trophies")
-    trophies = None
-    if isinstance(raw_trophies, (int, float)):
-        trophies = int(raw_trophies)
-    elif isinstance(raw_trophies, str):
-        digits = "".join(ch for ch in raw_trophies if ch.isdigit())
-        trophies = int(digits) if digits else None
+    trophies = _opt_int(obj, "trophies", "opponent_trophies")
+    league_medals = _opt_int(obj, "league_medals")
+    name_hidden = bool(obj.get("name_hidden", False)) or opponent_name == "???"
+
+    raw_mode = str(obj.get("detected_mode") or "").strip().lower()
+    detected_mode = raw_mode if raw_mode in _ALLOWED_DETECTED_MODES else None
+    if detected_mode is None:
+        if league_medals is not None:
+            detected_mode = "league"
+        elif trophies is not None:
+            detected_mode = "ladder"
 
     return GeminiScanResult(
         opponent_name=opponent_name,
         clan_name=clan_name,
-        opponent_trophies=trophies,
+        trophies=trophies,
+        league_medals=league_medals,
+        name_hidden=name_hidden,
+        detected_mode=detected_mode,
         model_used=model_used,
         raw_response=raw_text.strip(),
     )
@@ -139,6 +163,7 @@ class GeminiClient:
     def __init__(self, timeout: float = 20.0) -> None:
         self._timeout = timeout
         self._model_cache: dict[str, tuple[list[str], float]] = {}
+        self._ocr_cache: dict[str, tuple[GeminiScanResult, float]] = {}
 
     async def resolve_candidate_models(self, client: httpx.AsyncClient, api_key: str) -> list[str]:
         now = time.time()
@@ -162,7 +187,13 @@ class GeminiClient:
     async def scan_top_bar(self, api_key: str, jpeg_bytes: bytes) -> GeminiScanResult:
         clean_key = api_key.strip()
         if not clean_key:
-            raise ValueError("Не указан Gemini API Key")
+            raise ValueError("Не указан GEMINI_API_KEY")
+
+        frame_hash = hashlib.sha256(jpeg_bytes).hexdigest()
+        now = time.time()
+        cached = self._ocr_cache.get(frame_hash)
+        if cached and (now - cached[1]) <= OCR_CACHE_TTL_SEC:
+            return cached[0]
 
         b64 = base64.b64encode(jpeg_bytes).decode("ascii")
         payload = {
@@ -194,17 +225,16 @@ class GeminiClient:
                     continue
 
                 if resp.status_code == 200:
-                    data = resp.json()
-                    text = extract_candidate_text(data)
+                    text = extract_candidate_text(resp.json())
                     if not text:
-                        snippet = resp.text.replace("\n", " ")[:240]
-                        last_error = RuntimeError(f"Gemini {model} HTTP 200 пустой текст: {snippet}")
+                        last_error = RuntimeError(f"Gemini {model} HTTP 200 пустой текст")
                         continue
                     parsed = parse_scan_json(text, model)
-                    if not parsed.opponent_name:
+                    if not parsed.name_hidden and not parsed.opponent_name:
                         raise RuntimeError(
                             f"Модель {model} не нашла ник. Сырой ответ: {parsed.raw_response[:260]}"
                         )
+                    self._ocr_cache[frame_hash] = (parsed, time.time())
                     return parsed
 
                 err_msg = resp.text[:160]
@@ -215,6 +245,5 @@ class GeminiClient:
                 last_error = RuntimeError(f"Gemini {model} HTTP {resp.status_code}: {err_msg}")
                 if resp.status_code in (401, 403):
                     raise last_error
-                # 404/429/503/500/400 -> fall through to next model
 
             raise last_error

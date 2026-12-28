@@ -6,20 +6,21 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .gemini_client import GeminiClient
 from .image_processor import crop_and_encode_header
-from .models import DeckDuelStatus, GameMode, RoomConfigUpdate
+from .models import DeckDuelStatus, GameMode, PipLayoutMode, RoomConfigUpdate
+from .pip_media import build_room_pip_mp4, fetch_icon_bytes
 from .room_store import RoomStore, sanitize_room_id
-from .supercell_client import SupercellClient
+from .supercell_client import SupercellClient, normalize_tag
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-app = FastAPI(title="CR Live Scout Web Companion", version="1.0.0")
+app = FastAPI(title="CR Live Scout — iOS PiP Web Companion", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -36,6 +37,10 @@ class StatusUpdateBody(BaseModel):
     status: DeckDuelStatus
 
 
+class ActiveDeckBody(BaseModel):
+    deck_index: int
+
+
 @app.get("/api/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -48,9 +53,39 @@ async def index_page() -> FileResponse:
 
 @app.get("/room/{room_id}", response_class=HTMLResponse)
 async def room_page(room_id: str) -> FileResponse:
-    # Ensure room exists on first visit
     store.get_or_create(room_id)
     return FileResponse(STATIC_DIR / "room.html")
+
+
+@app.get("/api/icon-proxy")
+async def icon_proxy(url: str = Query(...)) -> Response:
+    """Same-origin proxy for Clash Royale CDN card icons so <canvas> never gets CORS-tainted on iOS Safari."""
+    data = await fetch_icon_bytes(url)
+    if not data:
+        raise HTTPException(status_code=404, detail="Icon unavailable or disallowed host")
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.get("/api/room/{room_id}/pip.mp4")
+async def room_pip_mp4(
+    room_id: str,
+    layout: Optional[PipLayoutMode] = Query(default=None),
+) -> Response:
+    """Fallback short looped H.264 MP4 rendered via Pillow + FFmpeg if canvas.captureStream fails on iOS."""
+    room = store.get_or_create(room_id)
+    mp4_bytes = await build_room_pip_mp4(room.to_public(), layout_override=layout)
+    return Response(
+        content=mp4_bytes,
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "no-store",
+            "Accept-Ranges": "bytes",
+        },
+    )
 
 
 @app.get("/api/rooms/{room_id}")
@@ -66,13 +101,12 @@ async def room_events(room_id: str, request: Request) -> StreamingResponse:
 
     async def event_stream():
         try:
-            # Send initial snapshot immediately
             yield f"data: {room.to_public().model_dump_json()}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=20.0)
+                    payload = await asyncio.wait_for(queue.get(), timeout=15.0)
                     yield f"data: {payload}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keep-alive\n\n"
@@ -94,16 +128,15 @@ async def room_events(room_id: str, request: Request) -> StreamingResponse:
 async def update_room_config(room_id: str, body: RoomConfigUpdate) -> dict[str, Any]:
     room = store.get_or_create(room_id)
     public = store.update_config(room, body)
-    # Auto-fetch my decks if player_tag and supercell token are available and my_decks empty
     if room.player_tag and room.effective_supercell_token() and not room.my_decks:
         try:
             profile, decks = await supercell_client.fetch_player_with_decks(
                 room.effective_base_url(),
                 room.effective_supercell_token(),
                 room.player_tag,
-                room.game_mode,
+                room.effective_mode,
             )
-            public = store.apply_my_decks(room, profile, decks)
+            public = store.apply_my_decks(room, profile, decks, room.effective_mode)
         except Exception as exc:
             room.error_message = f"Не удалось загрузить ваш профиль: {exc}"
             public = store.publish(room)
@@ -115,14 +148,14 @@ async def refresh_my_profile(room_id: str) -> dict[str, Any]:
     room = store.get_or_create(room_id)
     token = room.effective_supercell_token()
     if not token or not room.player_tag:
-        raise HTTPException(status_code=400, detail="Укажите ваш тег игрока и Supercell API Token")
+        raise HTTPException(status_code=400, detail="Укажите my_tag и SUPERCELL_API_TOKEN")
     try:
         profile, decks = await supercell_client.fetch_player_with_decks(
-            room.effective_base_url(), token, room.player_tag, room.game_mode
+            room.effective_base_url(), token, room.player_tag, room.effective_mode
         )
         room.error_message = None
-        room.status_message = f"Ваши колоды обновлены ({len(decks)} шт.)"
-        return store.apply_my_decks(room, profile, decks).model_dump()
+        room.status_message = f"Мои колоды обновлены ({len(decks)} шт.)"
+        return store.apply_my_decks(room, profile, decks, room.effective_mode).model_dump()
     except Exception as exc:
         room.error_message = str(exc)
         store.publish(room)
@@ -139,6 +172,12 @@ async def update_deck_status(
     return store.set_deck_status(room, side, deck_index, body.status).model_dump()
 
 
+@app.post("/api/rooms/{room_id}/select-enemy-deck")
+async def select_enemy_deck(room_id: str, body: ActiveDeckBody) -> dict[str, Any]:
+    room = store.get_or_create(room_id)
+    return store.select_active_enemy_deck(room, body.deck_index).model_dump()
+
+
 @app.post("/api/rooms/{room_id}/reset-duel")
 async def reset_duel(room_id: str) -> dict[str, Any]:
     room = store.get_or_create(room_id)
@@ -151,35 +190,32 @@ async def clear_room(room_id: str) -> dict[str, Any]:
     return store.clear_enemy(room).model_dump()
 
 
-async def _extract_image_and_overrides(request: Request) -> tuple[bytes, dict[str, Optional[str]]]:
-    """
-    Accepts screenshots in 3 convenient formats so iPhone Shortcuts & browsers both work effortlessly:
-    1. multipart/form-data (`file` or `image` field)
-    2. Raw image bytes (`image/png`, `image/jpeg`, `image/heic`, `application/octet-stream`)
-    3. JSON body `{"image_base64": "..."}`
-    """
-    content_type = (request.headers.get("content-type") or "").lower()
+async def _extract_image_and_params(request: Request) -> tuple[bytes, dict[str, Optional[str]]]:
+    ctype = (request.headers.get("content-type") or "").lower()
     overrides: dict[str, Optional[str]] = {}
+    param_keys = (
+        "room", "room_id", "my_tag", "player_tag", "mode",
+        "supercell_token", "gemini_api_key", "supercell_base_url",
+    )
 
-    if "multipart/form-data" in content_type:
+    if "multipart/form-data" in ctype:
         form = await request.form()
         upload = form.get("file") or form.get("image") or form.get("screenshot")
         if upload is None:
-            # Fallback: pick first file-like field
             for _, val in form.multi_items():
                 if hasattr(val, "read"):
                     upload = val
                     break
         if upload is None or not hasattr(upload, "read"):
-            raise HTTPException(status_code=400, detail="Файл скриншота не найден в multipart-запросе")
+            raise HTTPException(status_code=400, detail="Скриншот не найден в multipart-запросе")
         img_bytes = await upload.read()
-        for key in ("room", "mode", "player_tag", "supercell_token", "gemini_api_key", "supercell_base_url"):
-            val = form.get(key)
+        for k in param_keys:
+            val = form.get(k)
             if isinstance(val, str) and val.strip():
-                overrides[key] = val.strip()
+                overrides[k] = val.strip()
         return img_bytes, overrides
 
-    if "application/json" in content_type:
+    if "application/json" in ctype:
         data = await request.json()
         b64 = str(data.get("image_base64") or data.get("image") or "").strip()
         if "," in b64 and b64.startswith("data:"):
@@ -187,13 +223,12 @@ async def _extract_image_and_overrides(request: Request) -> tuple[bytes, dict[st
         if not b64:
             raise HTTPException(status_code=400, detail="Поле image_base64 пустое")
         img_bytes = base64.b64decode(b64)
-        for key in ("room", "mode", "player_tag", "supercell_token", "gemini_api_key", "supercell_base_url"):
-            val = data.get(key)
+        for k in param_keys:
+            val = data.get(k)
             if isinstance(val, str) and val.strip():
-                overrides[key] = val.strip()
+                overrides[k] = val.strip()
         return img_bytes, overrides
 
-    # Raw binary upload (e.g. iOS Shortcuts "Request Body: File")
     img_bytes = await request.body()
     if not img_bytes:
         raise HTTPException(status_code=400, detail="Пустое тело запроса — передайте скриншот")
@@ -203,104 +238,122 @@ async def _extract_image_and_overrides(request: Request) -> tuple[bytes, dict[st
 @app.post("/api/scan")
 async def scan_screenshot(
     request: Request,
-    room: str = Query(default="default"),
-    mode: Optional[str] = Query(default=None),
+    room: Optional[str] = Query(default=None),
+    room_id: Optional[str] = Query(default=None),
+    my_tag: Optional[str] = Query(default=None),
     player_tag: Optional[str] = Query(default=None),
-    supercell_token: Optional[str] = Query(default=None),
-    gemini_api_key: Optional[str] = Query(default=None),
-    supercell_base_url: Optional[str] = Query(default=None),
+    mode: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     started = time.perf_counter()
-    img_bytes, overrides = await _extract_image_and_overrides(request)
+    img_bytes, overrides = await _extract_image_and_params(request)
 
-    room_id = sanitize_room_id(overrides.get("room") or room)
-    rec = store.get_or_create(room_id)
+    raw_room = overrides.get("room_id") or overrides.get("room") or room_id or room or "default"
+    rid = sanitize_room_id(raw_room)
+    rec = store.get_or_create(rid)
 
-    effective_mode = rec.game_mode
-    raw_mode = overrides.get("mode") or mode
-    if raw_mode:
-        try:
-            effective_mode = GameMode(raw_mode.upper())
-            rec.game_mode = effective_mode
-        except ValueError:
-            pass
+    incoming_tag = overrides.get("my_tag") or overrides.get("player_tag") or my_tag or player_tag
+    if incoming_tag:
+        norm_t = normalize_tag(incoming_tag)
+        if norm_t and norm_t != rec.player_tag:
+            rec.player_tag = norm_t
+            rec.my_decks = []
 
-    if overrides.get("player_tag") or player_tag:
-        rec.player_tag = (overrides.get("player_tag") or player_tag or "").strip()
-
-    g_key = rec.effective_gemini_key(overrides.get("gemini_api_key") or gemini_api_key)
-    sc_token = rec.effective_supercell_token(overrides.get("supercell_token") or supercell_token)
-    sc_base = rec.effective_base_url(overrides.get("supercell_base_url") or supercell_base_url)
+    g_key = rec.effective_gemini_key(overrides.get("gemini_api_key"))
+    sc_token = rec.effective_supercell_token(overrides.get("supercell_token"))
+    sc_base = rec.effective_base_url(overrides.get("supercell_base_url"))
 
     if not g_key:
-        raise HTTPException(status_code=400, detail="Не настроен Gemini API Key (env GEMINI_API_KEY или настройки комнаты)")
+        raise HTTPException(status_code=400, detail="Не задан GEMINI_API_KEY (переменная окружения или настройки комнаты)")
     if not sc_token:
-        raise HTTPException(status_code=400, detail="Не настроен Supercell API Token (env SUPERCELL_API_TOKEN или настройки комнаты)")
+        raise HTTPException(status_code=400, detail="Не задан SUPERCELL_API_TOKEN (переменная окружения или настройки комнаты)")
 
     rec.is_scanning = True
     rec.error_message = None
-    rec.status_message = "Распознавание ника и клана через Gemini Vision..."
+    rec.is_name_hidden = False
+    rec.is_suspected_bot = False
+    rec.status_message = "Сканирую скриншот..."
     store.publish(rec)
 
     try:
         cropped_jpeg = crop_and_encode_header(img_bytes)
-        scan_result = await gemini_client.scan_top_bar(g_key, cropped_jpeg)
-        rec.last_scan_result = scan_result
-        rec.status_message = (
-            f"Найден: {scan_result.opponent_name} "
-            f"({scan_result.clan_name or 'Без клана'}). Поиск колод..."
-        )
-        store.publish(rec)
+        scan_res = await gemini_client.scan_top_bar(g_key, cropped_jpeg)
+        rec.last_scan_result = scan_res
+        rec.detected_mode_raw = scan_res.detected_mode
 
-        # Fetch opponent and (if needed) my decks in parallel
-        need_my_decks = bool(rec.player_tag and not rec.my_decks)
-        if need_my_decks:
-            enemy_res, my_res = await asyncio.gather(
-                supercell_client.find_opponent_by_clan_bridge(
-                    sc_base,
-                    sc_token,
-                    scan_result.opponent_name,
-                    scan_result.clan_name,
-                    scan_result.opponent_trophies,
-                    effective_mode,
-                ),
-                supercell_client.fetch_player_with_decks(
-                    sc_base, sc_token, rec.player_tag, effective_mode
-                ),
-                return_exceptions=True,
-            )
-            if isinstance(my_res, tuple):
-                store.apply_my_decks(rec, my_res[0], my_res[1])
-            if isinstance(enemy_res, Exception):
-                raise enemy_res
-        else:
-            enemy_res = await supercell_client.find_opponent_by_clan_bridge(
-                sc_base,
-                sc_token,
-                scan_result.opponent_name,
-                scan_result.clan_name,
-                scan_result.opponent_trophies,
-                effective_mode,
-            )
+        # Resolve mode: explicit query param > auto-detected OCR mode > room fallback mode
+        explicit_mode = overrides.get("mode") or mode
+        resolved_mode: Optional[GameMode] = None
+        if explicit_mode:
+            resolved_mode = GameMode.from_detected_mode(explicit_mode)
+            if resolved_mode is None:
+                try:
+                    resolved_mode = GameMode(explicit_mode.upper())
+                except ValueError:
+                    resolved_mode = None
+        if resolved_mode is None and rec.auto_detect_mode:
+            resolved_mode = GameMode.from_detected_mode(scan_res.detected_mode)
+        effective_mode = resolved_mode or rec.fallback_game_mode
+        rec.effective_mode = effective_mode
 
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        rec.last_scan_duration_ms = elapsed_ms
-        rec.is_scanning = False
-
-        if not enemy_res["found"]:
+        if scan_res.name_hidden:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            rec.is_scanning = False
+            rec.is_name_hidden = True
             rec.enemy_match = None
             rec.enemy_profile = None
             rec.enemy_decks = []
             rec.enemy_deck_statuses = {}
+            rec.last_scan_duration_ms = elapsed_ms
+            rec.scan_seq += 1
+            rec.status_message = "Ник скрыт режимом"
+            public = store.publish(rec)
+            return {
+                "ok": True,
+                "room_id": rid,
+                "name_hidden": True,
+                "status": "Ник скрыт режимом",
+                "summary": "🙈 Ник скрыт режимом",
+                "state": public.model_dump(),
+            }
+
+        rec.status_message = f"Поиск «{scan_res.opponent_name}» ({effective_mode.short_title})..."
+        store.publish(rec)
+
+        need_my = bool(rec.player_tag and not rec.my_decks)
+        if need_my:
+            enemy_res, my_res = await asyncio.gather(
+                supercell_client.find_opponent_cascade(sc_base, sc_token, scan_res, effective_mode),
+                supercell_client.fetch_player_with_decks(sc_base, sc_token, rec.player_tag, effective_mode),
+                return_exceptions=True,
+            )
+            if isinstance(my_res, tuple):
+                store.apply_my_decks(rec, my_res[0], my_res[1], effective_mode)
+            if isinstance(enemy_res, Exception):
+                raise enemy_res
+        else:
+            enemy_res = await supercell_client.find_opponent_cascade(sc_base, sc_token, scan_res, effective_mode)
+
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        rec.last_scan_duration_ms = elapsed_ms
+        rec.is_scanning = False
+        rec.scan_seq += 1
+
+        if enemy_res["status"] == "bot":
+            rec.enemy_match = None
+            rec.enemy_profile = None
+            rec.enemy_decks = []
+            rec.enemy_deck_statuses = {}
+            rec.enemy_last_battle_time = None
+            rec.enemy_search_source = None
             rec.is_suspected_bot = True
             rec.bot_message = enemy_res["reason"]
             rec.status_message = enemy_res["reason"]
             public = store.publish(rec)
             return {
                 "ok": True,
-                "room_id": room_id,
+                "room_id": rid,
                 "is_bot": True,
-                "summary": f"🤖 {scan_result.opponent_name}: вероятно ИИ-бот",
+                "summary": f"🤖 {scan_res.opponent_name}: вероятно ИИ-бот",
                 "state": public.model_dump(),
             }
 
@@ -308,32 +361,37 @@ async def scan_screenshot(
         rec.enemy_profile = enemy_res["profile"]
         rec.enemy_decks = enemy_res["decks"]
         rec.enemy_deck_statuses = {i: DeckDuelStatus.AVAILABLE for i in range(len(rec.enemy_decks))}
+        rec.active_enemy_deck_index = 0
+        rec.enemy_last_battle_time = enemy_res.get("last_battle_time")
+        rec.enemy_search_source = enemy_res.get("search_source")
         rec.is_suspected_bot = False
         rec.bot_message = None
-        if rec.enemy_decks:
-            rec.status_message = (
-                f"Найдено колод: {len(rec.enemy_decks)} ({effective_mode.short_title}) за {elapsed_ms} мс"
-            )
-        else:
-            rec.status_message = (
-                f"Игрок {rec.enemy_profile.name} найден, но колоды для «{effective_mode.short_title}» отсутствуют в последних 25 боях."
-            )
 
         public = store.publish(rec)
-        first_win = public.per_enemy_ref_win_pct.get(0)
-        win_str = f" • Шанс {first_win}%" if first_win is not None else ""
-        summary = f"⚡ {rec.enemy_profile.name}: {len(rec.enemy_decks)} кол.{win_str}"
+        age_txt = f" • {public.enemy_last_battle_age}" if public.enemy_last_battle_age else ""
+        rec.status_message = (
+            f"{rec.enemy_profile.name}: {len(rec.enemy_decks)} кол. ({effective_mode.short_title}){age_txt}"
+            if rec.enemy_decks
+            else f"{rec.enemy_profile.name}: колоды «{effective_mode.short_title}» не найдены в 25 боях"
+        )
+        public = store.publish(rec)
+
+        win0 = public.per_enemy_ref_win_pct.get(0)
+        win_txt = f" • {win0}%" if win0 is not None else ""
         return {
             "ok": True,
-            "room_id": room_id,
+            "room_id": rid,
             "is_bot": False,
-            "summary": summary,
+            "name_hidden": False,
+            "detected_mode": scan_res.detected_mode,
+            "effective_mode": effective_mode.value,
+            "summary": f"⚡ {rec.enemy_profile.name}: {len(rec.enemy_decks)} кол.{win_txt}{age_txt}",
             "state": public.model_dump(),
         }
 
     except Exception as exc:
         rec.is_scanning = False
         rec.error_message = str(exc)
-        rec.status_message = f"Ошибка сканирования: {exc}"
+        rec.status_message = f"Ошибка: {exc}"
         store.publish(rec)
         raise HTTPException(status_code=502, detail=str(exc))

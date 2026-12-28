@@ -3,601 +3,896 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>CR Live Scout — Комната</title>
+  <title>CR Live Scout — Пульт комнаты</title>
   <style>
     :root {
-      --bg: #0b1120;
+      --bg: #080d1a;
       --surface: #111827;
-      --surface-2: #182235;
-      --border: #263449;
+      --surface2: #182235;
+      --border: #25344b;
       --text: #f8fafc;
       --muted: #94a3b8;
-      --blue: #3b82f6;
+      --blue: #2563eb;
+      --blue-hi: #3b82f6;
       --green: #4ade80;
       --yellow: #facc15;
       --orange: #fb923c;
       --red: #f87171;
       --evo: #a855f7;
       --hero: #facc15;
-      --champ: #f59e0b;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      padding-bottom: 48px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      padding-bottom: 44px;
     }
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: rgba(11, 17, 32, 0.92);
-      backdrop-filter: blur(10px);
-      border-bottom: 1px solid var(--border);
-      padding: 10px 14px;
+    .wrap { max-width: 960px; margin: 0 auto; padding: 12px; }
+
+    /* Compact Dark Remote Panel */
+    .remote-card {
+      background: linear-gradient(180deg, #131d33 0%, #0e1628 100%);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+      margin-bottom: 14px;
+    }
+    .remote-top {
       display: flex;
-      align-items: center;
       justify-content: space-between;
+      align-items: center;
       gap: 8px;
       flex-wrap: wrap;
+      margin-bottom: 12px;
     }
-    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; }
-    .room-pill {
-      font-size: 12px;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: #1e293b;
-      border: 1px solid var(--border);
-      color: #93c5fd;
-    }
-    .live-dot {
+    .status-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .pill {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      font-size: 11.5px;
-      color: var(--muted);
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #172237;
+      border: 1px solid var(--border);
+      color: #cbd5e1;
     }
-    .live-dot span {
-      width: 8px; height: 8px; border-radius: 50%; background: var(--green);
-      display: inline-block;
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
+    .dot.warn { background: var(--yellow); }
+    .dot.scan { background: var(--blue-hi); }
+
+    .pip-hero-btn {
+      width: 100%;
+      border: 1px solid #60a5fa;
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+      color: #fff;
+      border-radius: 16px;
+      padding: 15px 16px;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.4);
     }
-    .live-dot.poll span { background: var(--yellow); }
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pip-hero-btn:active { transform: scale(0.99); }
+    .pip-hint {
+      text-align: center;
+      font-size: 12px;
+      color: #93c5fd;
+      margin-top: 8px;
+      font-weight: 600;
+    }
+
+    .pip-preview-wrap {
+      margin-top: 12px;
+      background: #0a1020;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 8px;
+      text-align: center;
+    }
+    #pipCanvas {
+      width: 100%;
+      max-width: 680px;
+      height: auto;
+      border-radius: 10px;
+      display: block;
+      margin: 0 auto;
+      background: #0b1120;
+    }
+    /* Keep video element active in DOM (1x1 transparent) so iOS Safari allows Fullscreen -> PiP */
+    #pipVideo {
+      width: 1px;
+      height: 1px;
+      opacity: 0.01;
+      position: fixed;
+      bottom: 0;
+      right: 0;
+      pointer-events: none;
+    }
+
+    .quick-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
     .btn {
       border: 1px solid var(--border);
-      background: #1e293b;
+      background: #1a263d;
       color: var(--text);
-      border-radius: 10px;
-      padding: 7px 11px;
+      border-radius: 11px;
+      padding: 8px 12px;
       font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 5px;
     }
     .btn.primary { background: var(--blue); border-color: #60a5fa; color: #fff; }
-    .btn.danger { background: #3f1d24; border-color: #7f1d1d; color: #fca5a5; }
-    .btn.active-btn { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
-    .btn.used-btn { background: #1e3a8a; border-color: #60a5fa; color: #93c5fd; }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.used { background: #1e3a8a; border-color: #60a5fa; color: #93c5fd; }
+    .btn.active { background: #14532d; border-color: var(--green); color: #bbf7d0; }
+    .btn.danger { background: #3b1922; border-color: #7f1d1d; color: #fca5a5; }
 
-    .container { max-width: 1180px; margin: 0 auto; padding: 14px; }
-
-    .status-bar {
+    /* Collapsible Blocks */
+    details.panel {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 14px;
-      margin-bottom: 14px;
+      border-radius: 16px;
+      padding: 11px 14px;
+      margin-bottom: 12px;
+    }
+    details.panel summary {
+      cursor: pointer;
+      font-weight: 800;
+      font-size: 14px;
+      list-style: none;
       display: flex;
-      align-items: center;
       justify-content: space-between;
+      align-items: center;
+    }
+    details.panel summary::-webkit-details-marker { display: none; }
+    details.panel summary::after { content: "▾"; color: var(--muted); }
+    details.panel[open] summary::after { content: "▴"; }
+    .panel-body { margin-top: 12px; font-size: 13px; }
+
+    .opt-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
       gap: 10px;
+      padding: 9px 0;
+      border-top: 1px solid rgba(37, 52, 75, 0.6);
       flex-wrap: wrap;
     }
-    .status-bar.scanning { border-color: var(--blue); background: #13203d; }
-    .status-bar.error { border-color: var(--red); background: #2b141a; }
-    .status-bar.bot { border-color: var(--orange); background: #2c1e12; }
-    .status-main { font-size: 14px; font-weight: 600; }
-    .status-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .seg { display: inline-flex; background: #0b1222; border: 1px solid var(--border); border-radius: 10px; padding: 3px; gap: 4px; }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .seg button.on { background: var(--blue); color: #fff; }
 
-    .advisor-banner {
+    .field-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 8px; }
+    .field label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    .field input, .field select {
+      width: 100%;
+      background: #0b1222;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 9px 11px;
+      font-size: 13.5px;
+    }
+
+    /* Advisor Banner */
+    .advisor {
       background: rgba(250, 204, 21, 0.1);
       border: 1px solid rgba(250, 204, 21, 0.45);
       border-radius: 14px;
-      padding: 12px 14px;
-      margin-bottom: 14px;
+      padding: 11px 14px;
+      margin-bottom: 12px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .advisor-title { font-weight: 800; color: var(--yellow); font-size: 14px; }
-    .advisor-sub { font-size: 12.5px; color: #e2e8f0; margin-top: 2px; }
-
-    .section-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin: 14px 0 10px;
       gap: 8px;
       flex-wrap: wrap;
     }
-    .section-head h2 { margin: 0; font-size: 16px; }
 
+    /* Decks Section */
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 14px 0 8px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .sec-head h2 { margin: 0; font-size: 15.5px; }
     .decks-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
       gap: 12px;
     }
     .deck-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 12px;
-      position: relative;
-      transition: opacity 0.15s ease;
+      padding: 11px;
     }
-    .deck-card.is-used { opacity: 0.55; border-color: #334155; }
-    .deck-card.is-active { border-color: var(--green); box-shadow: 0 0 0 1px rgba(74, 222, 128, 0.35); }
-    .deck-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 8px;
-    }
+    .deck-card.is-used { opacity: 0.52; }
+    .deck-card.is-pip-focus { border-color: #60a5fa; box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35); }
+    .deck-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
     .deck-title { font-weight: 800; font-size: 13.5px; }
-    .deck-meta { font-size: 12px; color: var(--muted); }
-    .win-badge {
-      font-size: 12px;
-      font-weight: 800;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: #1e293b;
-    }
+    .deck-sub { font-size: 11.5px; color: var(--muted); }
+    .pct-pill { font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #1a253a; }
 
-    .cards-4x2 {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
-      position: relative;
-    }
-    .card-cell {
+    .cards-4x2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .c-cell {
       position: relative;
       aspect-ratio: 0.84;
-      border-radius: 10px;
-      background: var(--surface-2);
-      border: 1.5px solid #2a3950;
+      background: var(--surface2);
+      border: 1.5px solid #2b3b54;
+      border-radius: 9px;
       display: flex;
       align-items: center;
       justify-content: center;
-      overflow: hidden;
       padding: 2px;
+      overflow: hidden;
     }
-    .card-cell.evo {
-      background: #2e1065;
-      border: 2px solid var(--evo);
-      box-shadow: inset 0 0 12px rgba(168, 85, 247, 0.45);
+    .c-cell.evo { background: #2e1065; border: 2px solid var(--evo); }
+    .c-cell.hero, .c-cell.champ { background: #422006; border: 2px solid var(--hero); }
+    .c-cell img { width: 100%; height: 100%; object-fit: contain; }
+    .el-badge {
+      position: absolute; top: 2px; left: 2px;
+      width: 17px; height: 17px; border-radius: 50%;
+      background: #9333ea; border: 1px solid #e9d5ff;
+      color: #fff; font-size: 9.5px; font-weight: 800;
+      display: grid; place-items: center;
     }
-    .card-cell.hero {
-      background: #422006;
-      border: 2px solid var(--hero);
-      box-shadow: inset 0 0 12px rgba(250, 204, 21, 0.4);
+    .f-badge {
+      position: absolute; top: 2px; right: 2px;
+      font-size: 8px; font-weight: 900; padding: 1px 4px; border-radius: 4px;
     }
-    .card-cell.champ {
-      background: #422006;
-      border: 2px solid var(--champ);
-    }
-    .card-cell img {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-      display: block;
-    }
-    .elixir-drop {
-      position: absolute;
-      top: 3px; left: 3px;
-      width: 18px; height: 18px;
-      border-radius: 50%;
-      background: #9333ea;
-      border: 1px solid #e9d5ff;
-      color: #fff;
-      font-size: 10px;
-      font-weight: 800;
-      display: grid;
-      place-items: center;
-    }
-    .form-badge {
-      position: absolute;
-      top: 3px; right: 3px;
-      font-size: 8.5px;
-      font-weight: 900;
-      padding: 1px 4px;
-      border-radius: 4px;
-      letter-spacing: 0.3px;
-    }
-    .form-badge.evo { background: #9333ea; color: #fff; }
-    .form-badge.hero { background: #eab308; color: #0f172a; }
-    .form-badge.champ { background: #d97706; color: #fff; }
-    .lvl-badge {
-      position: absolute;
-      bottom: 2px; right: 3px;
-      font-size: 9.5px;
-      font-weight: 800;
-      padding: 0 4px;
-      border-radius: 4px;
-      background: rgba(15, 23, 42, 0.85);
-      color: #f8fafc;
-    }
-    .lvl-badge.evo { color: #e879f9; }
-    .lvl-badge.hero, .lvl-badge.champ { color: #facc15; }
+    .f-badge.evo { background: #9333ea; color: #fff; }
+    .f-badge.hero, .f-badge.champ { background: #eab308; color: #0f172a; }
 
-    .chips-row {
-      display: flex;
-      gap: 5px;
-      margin-top: 8px;
-      flex-wrap: wrap;
+    .chips-row { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
+    .w-chip {
+      flex: 1; min-width: 54px; text-align: center;
+      font-size: 11px; font-weight: 800;
+      padding: 3px 5px; border-radius: 7px;
+      background: #172236; border: 1px solid var(--border);
     }
-    .win-chip {
-      flex: 1;
-      min-width: 56px;
-      text-align: center;
-      font-size: 11.5px;
-      font-weight: 800;
-      padding: 4px 6px;
-      border-radius: 8px;
-      background: #1e293b;
-      border: 1px solid var(--border);
-    }
-    .deck-footer {
-      margin-top: 9px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .deck-btns { display: flex; gap: 6px; }
-
-    .empty-state {
+    .deck-foot { margin-top: 8px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .empty-box {
       background: var(--surface);
       border: 1px dashed var(--border);
-      border-radius: 16px;
-      padding: 28px 18px;
+      border-radius: 14px;
+      padding: 20px 14px;
       text-align: center;
       color: var(--muted);
+      font-size: 13px;
     }
-
-    /* Modals */
-    .modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(0, 0, 0, 0.72);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 50;
-      padding: 16px;
-    }
-    .modal-backdrop.open { display: flex; }
-    .modal {
-      width: 100%;
-      max-width: 540px;
-      max-height: 90vh;
-      overflow-y: auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 18px;
-    }
-    .modal h3 { margin: 0 0 12px; font-size: 17px; display: flex; justify-content: space-between; align-items: center; }
-    .field { margin-bottom: 12px; }
-    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
-    .field input, .field select {
-      width: 100%;
-      background: #0f172a;
+    .code-url {
+      background: #0b1222;
       border: 1px solid var(--border);
       border-radius: 10px;
-      color: var(--text);
-      padding: 10px 12px;
-      font-size: 14px;
-    }
-    .toggle-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 10px 12px;
-      background: #0f172a;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      margin-bottom: 12px;
-    }
-    .code-box {
-      background: #0f172a;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 12px;
+      padding: 9px 11px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
-      word-break: break-all;
       color: #93c5fd;
+      word-break: break-all;
       margin: 8px 0;
     }
-    ol.steps { padding-left: 18px; line-height: 1.55; font-size: 13.5px; color: #e2e8f0; }
-    ol.steps li { margin-bottom: 8px; }
     .toast {
       position: fixed;
-      bottom: 18px;
+      bottom: 16px;
       left: 50%;
       transform: translateX(-50%);
       background: #1d4ed8;
       color: #fff;
-      padding: 9px 16px;
+      padding: 8px 15px;
       border-radius: 999px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
-      z-index: 60;
+      z-index: 90;
       display: none;
-    }
-    @media (max-width: 600px) {
-      .decks-grid { grid-template-columns: 1fr; }
-      .topbar { padding: 8px 10px; }
     }
   </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      ⚡ CR Live Scout
-      <span class="room-pill" id="roomBadge">#room</span>
-      <span class="live-dot" id="connBadge"><span></span>Live</span>
-    </div>
-    <div class="actions">
-      <label class="btn primary" style="cursor:pointer;">
-        📸 Скан
-        <input id="fileUpload" type="file" accept="image/*" style="display:none;" />
-      </label>
-      <button class="btn" onclick="openModal('iosModal')">📱 iPhone Shortcuts</button>
-      <button class="btn" onclick="openModal('settingsModal')">⚙️ Настройки</button>
-    </div>
-  </header>
-
-  <main class="container">
-    <div id="statusBar" class="status-bar">
-      <div>
-        <div class="status-main" id="statusText">Подключение к комнате...</div>
-        <div class="status-sub" id="statusSub"></div>
-      </div>
-      <div class="actions">
-        <button class="btn" onclick="resetDuel()">↺ Сброс дуэли</button>
-        <button class="btn danger" onclick="clearEnemy()">✕ Очистить</button>
-      </div>
-    </div>
-
-    <div id="advisorBanner" class="advisor-banner" style="display:none;"></div>
-
-    <div class="section-head">
-      <h2 id="enemyHeading">Колоды противника</h2>
-      <span class="deck-meta" id="modeBadge"></span>
-    </div>
-    <div id="enemyDecksContainer"></div>
-
-    <div class="section-head" style="margin-top:24px;">
-      <h2 id="myHeading">Мои колоды</h2>
-      <button class="btn" onclick="refreshMyProfile()">🔄 Обновить мои колоды</button>
-    </div>
-    <div id="myDecksContainer"></div>
-  </main>
-
-  <!-- Settings Modal -->
-  <div id="settingsModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('settingsModal')">
-    <div class="modal">
-      <h3>⚙️ Настройки комнаты <button class="btn" onclick="closeModal('settingsModal')">✕</button></h3>
-      <div class="field">
-        <label>Твой тег игрока (#...)</label>
-        <input id="cfgPlayerTag" placeholder="#2PP..." />
-      </div>
-      <div class="field">
-        <label>Режим игры</label>
-        <select id="cfgMode">
-          <option value="WAR">Клановые войны (строго 32 уникальные карты)</option>
-          <option value="LADDER">Трофейная дорога</option>
-          <option value="PATH_OF_LEGEND">Путь легенд</option>
-          <option value="CHALLENGE">Испытания</option>
-        </select>
-      </div>
-      <div class="toggle-row">
-        <div>
-          <div style="font-size:13.5px;font-weight:700;">Показывать % побед моих колод в КВ</div>
-          <div style="font-size:11.5px;color:var(--muted);">Чипы К1…К4 под каждой колодой врага</div>
+  <div class="wrap">
+    <!-- Compact Dark Remote -->
+    <section class="remote-card">
+      <div class="remote-top">
+        <div class="status-pills">
+          <span class="pill" style="color:#93c5fd;">⚡ #<span id="roomLabel">room</span></span>
+          <span class="pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">На связи</span></span>
+          <span class="pill" id="scanPill"><span class="dot warn" id="scanDot"></span><span id="scanStateText">Жду скан</span></span>
         </div>
-        <input id="cfgShowWarPct" type="checkbox" style="width:20px;height:20px;" />
+        <div style="display:flex;gap:6px;">
+          <label class="btn" style="cursor:pointer;">
+            📸 Тест-скан
+            <input id="fileInput" type="file" accept="image/*" style="display:none;" />
+          </label>
+          <button class="btn danger" onclick="clearRoom()" title="Очистить врага">✕</button>
+        </div>
       </div>
-      <div class="field">
-        <label>Базовый URL Supercell API</label>
-        <input id="cfgBaseUrl" placeholder="https://proxy.royaleapi.dev/v1" />
-      </div>
-      <div class="field">
-        <label>Supercell API Token (опционально, если не задан в env сервера)</label>
-        <input id="cfgScToken" type="password" placeholder="Оставьте пустым, если задан на сервере" />
-      </div>
-      <div class="field">
-        <label>Gemini API Key (опционально, если не задан в env сервера)</label>
-        <input id="cfgGeminiKey" type="password" placeholder="Оставьте пустым, если задан на сервере" />
-      </div>
-      <button class="btn primary" style="width:100%;justify-content:center;padding:11px;" onclick="saveSettings()">
-        Сохранить настройки
+
+      <button class="pip-hero-btn" id="startPipBtn" onclick="startPipWindow()">
+        📺 Запустить PiP / Окно
       </button>
-    </div>
-  </div>
-
-  <!-- iPhone Shortcuts Modal -->
-  <div id="iosModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('iosModal')">
-    <div class="modal">
-      <h3>📱 iPhone Shortcuts (Back Tap) <button class="btn" onclick="closeModal('iosModal')">✕</button></h3>
-      <p style="font-size:13px;color:var(--muted);margin:0 0 8px;">
-        Отправляйте скриншот экрана Clash Royale двойным или тройным касанием задней панели iPhone — колоды врага мгновенно появятся в этой комнате (на iPad, ноутбуке или в браузере).
-      </p>
-      <div style="font-size:12px;font-weight:700;color:#cbd5e1;">URL вебхука для этой комнаты:</div>
-      <div class="code-box" id="shortcutUrlBox"></div>
-      <button class="btn primary" onclick="copyShortcutUrl()" style="margin-bottom:12px;">📋 Скопировать URL</button>
-
-      <ol class="steps">
-        <li>Откройте приложение <b>«Команды» (Shortcuts)</b> на iPhone и нажмите <b>+</b>.</li>
-        <li>Добавьте действие <b>«Сделать снимок экрана»</b> (Take Screenshot).</li>
-        <li>Добавьте действие <b>«Получить содержимое URL»</b> (Get Contents of URL):
-          <br/>• URL: вставьте скопированную ссылку выше
-          <br/>• Метод: <b>POST</b>
-          <br/>• Тело запроса: <b>Файл</b> (File) → выберите <b>«Снимок экрана»</b> (или Form → ключ <code>file</code> → «Снимок экрана»).
-        </li>
-        <li><i>(Опционально)</i> Добавьте <b>«Получить значение словаря»</b> для ключа <code>summary</code> и <b>«Показать уведомление»</b>, чтобы видеть ник и % шанса прямо поверх игры на iPhone!</li>
-        <li>Откройте <b>Настройки iPhone → Универсальный доступ → Касание → Касание задней панели (Back Tap)</b> → выберите двойное или тройное касание → привяжите созданную команду.</li>
-      </ol>
-      <div style="font-size:12px;color:var(--muted);">
-        💡 Совет: можно также вставлять скриншот прямо на этой странице через <b>Ctrl+V / Cmd+V</b>.
+      <div class="pip-hint">
+        Смахни вверх — окно останется поверх игры (дальше только фоновые сканы Back Tap)
       </div>
+
+      <div class="pip-preview-wrap">
+        <canvas id="pipCanvas" width="960" height="180"></canvas>
+        <div class="quick-row" style="justify-content:space-between;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;" id="pipDeckSwitchRow"></div>
+          <button class="btn" onclick="startMp4FallbackPip()" title="Резервный MP4-поток, если captureStream не поддерживается">
+            🎞 Резервный MP4 PiP
+          </button>
+        </div>
+      </div>
+      <video id="pipVideo" muted playsinline autoplay loop></video>
+    </section>
+
+    <!-- Expandable: Window Appearance & Sound -->
+    <details class="panel">
+      <summary>🎛 Вид окна и звук</summary>
+      <div class="panel-body">
+        <div class="opt-row">
+          <div>
+            <div style="font-weight:700;">Раскладка PiP-окна</div>
+            <div style="font-size:11.5px;color:var(--muted);">Полоска 8×1 (верх экрана) или компактная сетка 4×2</div>
+          </div>
+          <div class="seg">
+            <button id="btnLayoutStrip" class="on" onclick="setPipLayout('STRIP_8X1')">8×1 (960×180)</button>
+            <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (640×320)</button>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>
+            <div style="font-weight:700;">Тихий звуковой сигнал при новом скане</div>
+            <div style="font-size:11.5px;color:var(--muted);">Короткий мягкий бип, когда колода врага обновилась</div>
+          </div>
+          <input id="chkSound" type="checkbox" style="width:20px;height:20px;" onchange="toggleSound(this.checked)" />
+        </div>
+        <div class="opt-row">
+          <div>
+            <div style="font-weight:700;">Показывать % побед моих колод</div>
+            <div style="font-size:11.5px;color:var(--muted);">Чипы К1…К4 в PiP и в карточках врага</div>
+          </div>
+          <input id="chkWarPct" type="checkbox" checked style="width:20px;height:20px;" onchange="saveRoomPrefs()" />
+        </div>
+      </div>
+    </details>
+
+    <!-- Expandable: Room Settings (Tag & Fallback Mode) -->
+    <details class="panel">
+      <summary>⚙️ Мой тег и режим (авто-определение активно)</summary>
+      <div class="panel-body">
+        <div class="field-grid">
+          <div class="field">
+            <label>Мой тег игрока (#...)</label>
+            <input id="inpMyTag" placeholder="#2PP..." />
+          </div>
+          <div class="field">
+            <label>Запасной режим (если OCR не определил)</label>
+            <select id="selFallbackMode">
+              <option value="WAR">Клановые войны (32 карты)</option>
+              <option value="PATH_OF_LEGEND">Путь легенд</option>
+              <option value="LADDER">Трофейная дорога</option>
+              <option value="TOURNAMENT">Турнир</option>
+              <option value="CHALLENGE">Испытания</option>
+            </select>
+          </div>
+        </div>
+        <div class="opt-row" style="margin-top:8px;">
+          <span style="font-size:12.5px;">Автоматически выбирать режим из <code>detected_mode</code> скриншота</span>
+          <input id="chkAutoMode" type="checkbox" checked style="width:19px;height:19px;" />
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn primary" onclick="saveRoomPrefs()">Сохранить</button>
+          <button class="btn" onclick="refreshMyDecks()">🔄 Обновить мои колоды</button>
+          <button class="btn" onclick="resetDuel()">↺ Сброс отметок «Сыграна»</button>
+        </div>
+      </div>
+    </details>
+
+    <!-- Expandable: Background iPhone Shortcuts Guide -->
+    <details class="panel">
+      <summary>📱 Настройка iPhone Shortcuts (фоновый Back Tap БЕЗ сворачивания игры)</summary>
+      <div class="panel-body">
+        <div style="font-size:12px;color:var(--muted);">URL фонового скана для этой комнаты:</div>
+        <div class="code-url" id="shortcutUrlBox"></div>
+        <button class="btn primary" onclick="copyShortcutUrl()">📋 Скопировать URL</button>
+        <ol style="padding-left:18px;line-height:1.55;margin:10px 0 4px;">
+          <li>Перед игрой один раз откройте эту страницу в Safari и нажмите <b>«Запустить PiP / Окно»</b>, затем смахните Safari вверх — мини-окно «Жду скан» останется поверх Clash Royale.</li>
+          <li>В приложении <b>«Команды» (Shortcuts)</b> создайте команду всего из <b>2 действий</b>:
+            <br/>1) <b>Сделать снимок экрана</b> (Take Screenshot)
+            <br/>2) <b>Получить содержимое URL</b> (Get Contents of URL) → метод <b>POST</b>, URL выше, Тело запроса: <b>Файл (File) → Снимок экрана</b> (или <i>Форма → file → Снимок экрана</i>).
+          </li>
+          <li><b>Важно:</b> <u>НЕ добавляйте</u> шаг «Открыть URL» или «Показать веб-страницу»! Команда должна отработать строго в фоне — открытое PiP-окно обновится само за пару секунд.</li>
+          <li>Привяжите команду на <b>Двойное / Тройное касание сзади</b> (Настройки → Универсальный доступ → Касание → Касание задней панели).</li>
+        </ol>
+      </div>
+    </details>
+
+    <!-- Duel Advisor -->
+    <div id="advisorBox" class="advisor" style="display:none;"></div>
+
+    <!-- Enemy Decks -->
+    <div class="sec-head">
+      <h2 id="enemyTitle">Колоды врага</h2>
+      <span class="deck-sub" id="enemyMeta"></span>
     </div>
+    <div id="enemyDecksBox"></div>
+
+    <!-- My Decks -->
+    <div class="sec-head" style="margin-top:20px;">
+      <h2 id="myTitle">Мои колоды</h2>
+      <span class="deck-sub" id="myMeta"></span>
+    </div>
+    <div id="myDecksBox"></div>
   </div>
 
   <div id="toast" class="toast"></div>
 
   <script>
     const roomId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || 'default');
-    localStorage.setItem('cr_last_room', roomId);
-    document.getElementById('roomBadge').textContent = '#' + roomId;
+    localStorage.setItem('cr_pip_room', roomId);
+    document.getElementById('roomLabel').textContent = roomId;
 
-    let currentState = null;
-    let pollTimer = null;
+    const canvas = document.getElementById('pipCanvas');
+    const ctx = canvas.getContext('2d');
+    const video = document.getElementById('pipVideo');
+
+    let roomState = null;
+    let pipLayout = localStorage.getItem('cr_pip_layout') || 'STRIP_8X1';
+    let soundEnabled = localStorage.getItem('cr_pip_sound') === '1';
+    let lastSeenScanSeq = -1;
+    let usingMp4Fallback = false;
+    let canvasStream = null;
+    let audioCtx = null;
     let eventSource = null;
+    let pollTimer = null;
+    const iconCache = new Map();
 
-    function shortcutUrl() {
-      return location.origin + '/api/scan?room=' + encodeURIComponent(roomId);
-    }
-    document.getElementById('shortcutUrlBox').textContent = shortcutUrl();
+    document.getElementById('chkSound').checked = soundEnabled;
+    applyLayoutButtons();
 
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.style.display = 'block';
-      clearTimeout(el._t);
-      el._t = setTimeout(() => { el.style.display = 'none'; }, 2400);
+    function scanEndpointUrl() {
+      const tag = (roomState?.config?.player_tag || '').trim();
+      const q = new URLSearchParams({ room: roomId });
+      if (tag) q.set('my_tag', tag);
+      return location.origin + '/api/scan?' + q.toString();
     }
+    function refreshShortcutUrl() {
+      document.getElementById('shortcutUrlBox').textContent = scanEndpointUrl();
+    }
+    refreshShortcutUrl();
 
-    function openModal(id) {
-      if (id === 'settingsModal' && currentState) {
-        const c = currentState.config;
-        document.getElementById('cfgPlayerTag').value = c.player_tag || '';
-        document.getElementById('cfgMode').value = c.game_mode || 'WAR';
-        document.getElementById('cfgShowWarPct').checked = !!c.show_my_war_win_pct;
-        document.getElementById('cfgBaseUrl').value = c.supercell_base_url || 'https://proxy.royaleapi.dev/v1';
-        document.getElementById('cfgScToken').placeholder = c.has_supercell_token
-          ? 'Токен уже задан (введите новый для замены)'
-          : 'Вставьте Supercell API Token';
-        document.getElementById('cfgGeminiKey').placeholder = c.has_gemini_key
-          ? 'Ключ уже задан (введите новый для замены)'
-          : 'Вставьте Gemini API Key';
-      }
-      document.getElementById(id).classList.add('open');
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(t._tm);
+      t._tm = setTimeout(() => { t.style.display = 'none'; }, 2300);
     }
-    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
     async function copyShortcutUrl() {
       try {
-        await navigator.clipboard.writeText(shortcutUrl());
-        showToast('URL скопирован!');
+        await navigator.clipboard.writeText(scanEndpointUrl());
+        toast('Ссылка скопирована');
       } catch {
-        showToast('Скопируйте ссылку вручную');
+        toast('Скопируйте ссылку вручную');
       }
     }
 
-    function winColor(p) {
-      if (p >= 56) return 'var(--green)';
-      if (p >= 46) return 'var(--yellow)';
-      return 'var(--red)';
+    function unlockAudio() {
+      if (!audioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) audioCtx = new AC();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
     }
 
-    function esc(s) {
-      return String(s ?? '').replace(/[&<>"']/g, (m) => ({
-        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-      }[m]));
+    function playSoftChime() {
+      if (!soundEnabled) return;
+      try {
+        unlockAudio();
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, audioCtx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, audioCtx.currentTime + 0.11);
+        gain.gain.setValueAtTime(0.035, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0008, audioCtx.currentTime + 0.16);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.17);
+      } catch {}
     }
 
-    function renderCardCell(card) {
+    function toggleSound(on) {
+      soundEnabled = !!on;
+      localStorage.setItem('cr_pip_sound', soundEnabled ? '1' : '0');
+      if (soundEnabled) { unlockAudio(); playSoftChime(); }
+      saveRoomPrefs(true);
+    }
+
+    function applyLayoutButtons() {
+      const isStrip = pipLayout === 'STRIP_8X1';
+      document.getElementById('btnLayoutStrip').className = isStrip ? 'on' : '';
+      document.getElementById('btnLayoutGrid').className = !isStrip ? 'on' : '';
+      const targetW = isStrip ? 960 : 640;
+      const targetH = isStrip ? 180 : 320;
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+    }
+
+    function setPipLayout(mode) {
+      pipLayout = mode;
+      localStorage.setItem('cr_pip_layout', mode);
+      applyLayoutButtons();
+      drawPipCanvas();
+      saveRoomPrefs(true);
+    }
+
+    /* ---------- Canvas Drawing for Live PiP ---------- */
+    function roundRect(c, x, y, w, h, r) {
+      c.beginPath();
+      c.moveTo(x + r, y);
+      c.arcTo(x + w, y, x + w, y + h, r);
+      c.arcTo(x + w, y + h, x, y + h, r);
+      c.arcTo(x, y + h, x, y, r);
+      c.arcTo(x, y, x + w, y, r);
+      c.closePath();
+    }
+
+    function loadCardImage(rawUrl) {
+      if (!rawUrl) return null;
+      const proxied = '/api/icon-proxy?url=' + encodeURIComponent(rawUrl);
+      if (iconCache.has(proxied)) return iconCache.get(proxied);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => drawPipCanvas();
+      img.src = proxied;
+      iconCache.set(proxied, img);
+      return img;
+    }
+
+    function drawCardOnCanvas(card, x, y, w, h) {
       const form = (card.card_form || 'NORMAL').toUpperCase();
-      const cls = form === 'EVOLUTION' ? 'evo' : form === 'HERO' ? 'hero' : form === 'CHAMPION' ? 'champ' : '';
-      const badgeLabel = form === 'EVOLUTION' ? 'EVO' : form === 'HERO' ? 'HERO' : form === 'CHAMPION' ? '★' : '';
+      let bg = '#182235', border = '#2d3e58';
+      if (form === 'EVOLUTION') { bg = '#2e1065'; border = '#a855f7'; }
+      else if (form === 'HERO' || form === 'CHAMPION') { bg = '#422006'; border = '#facc15'; }
+
+      roundRect(ctx, x, y, w, h, 10);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.lineWidth = form === 'NORMAL' ? 1.5 : 2.5;
+      ctx.strokeStyle = border;
+      ctx.stroke();
+
+      const img = loadCardImage(card.effective_icon_url || card.icon_url);
+      if (img && img.complete && img.naturalWidth > 0) {
+        const pad = 4;
+        const availW = w - pad * 2, availH = h - pad * 2;
+        const ratio = Math.min(availW / img.naturalWidth, availH / img.naturalHeight);
+        const dw = img.naturalWidth * ratio, dh = img.naturalHeight * ratio;
+        ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+      } else {
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = 'bold 12px -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText((card.name || '').slice(0, 8), x + w / 2, y + h / 2 + 4);
+      }
+
+      // Elixir drop
+      ctx.beginPath();
+      ctx.arc(x + 13, y + 13, 10, 0, Math.PI * 2);
+      ctx.fillStyle = '#9333ea';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#e9d5ff';
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 11px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(card.elixir_cost), x + 13, y + 17);
+
+      // EVO / HERO badge
+      if (form !== 'NORMAL') {
+        const lbl = form === 'EVOLUTION' ? 'EVO' : form === 'HERO' ? 'HERO' : '★';
+        const bw = lbl.length > 1 ? 34 : 18;
+        roundRect(ctx, x + w - bw - 3, y + 3, bw, 15, 4);
+        ctx.fillStyle = form === 'EVOLUTION' ? '#9333ea' : '#eab308';
+        ctx.fill();
+        ctx.fillStyle = form === 'EVOLUTION' ? '#fff' : '#0f172a';
+        ctx.font = '900 9px -apple-system, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(lbl, x + w - 3 - bw / 2, y + 14);
+      }
+      ctx.textAlign = 'left';
+    }
+
+    function drawPlaceholderBanner(title, subtitle, accentColor) {
+      const w = canvas.width, h = canvas.height;
+      ctx.fillStyle = '#0f172a';
+      roundRect(ctx, 2, 2, w - 4, h - 4, 16);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#26354d';
+      ctx.stroke();
+
+      ctx.fillStyle = accentColor || '#60a5fa';
+      ctx.font = '800 22px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(title, w / 2, h / 2 - 6);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 14px -apple-system, sans-serif';
+      ctx.fillText(subtitle, w / 2, h / 2 + 20);
+      ctx.textAlign = 'left';
+    }
+
+    function drawPipCanvas() {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#080d1a';
+      ctx.fillRect(0, 0, w, h);
+
+      if (!roomState) {
+        drawPlaceholderBanner('⚡ Жду скан', 'Комната #' + roomId + ' • Откройте Clash Royale', '#93c5fd');
+        return;
+      }
+      if (roomState.is_scanning) {
+        drawPlaceholderBanner('⏳ Сканирую врага...', roomState.status_message || 'Gemini Vision + Supercell API', '#60a5fa');
+        return;
+      }
+      if (roomState.is_name_hidden) {
+        drawPlaceholderBanner('🙈 Ник скрыт режимом', 'Повторите скан после раскрытия ника', '#facc15');
+        return;
+      }
+      if (roomState.is_suspected_bot) {
+        const opp = roomState.last_scan_result?.opponent_name || 'Противник';
+        drawPlaceholderBanner('🤖 Вероятно ИИ-бот: ' + opp, (roomState.bot_message || '').slice(0, 68), '#fb923c');
+        return;
+      }
+      if (!roomState.enemy_decks || roomState.enemy_decks.length === 0) {
+        if (roomState.error_message) {
+          drawPlaceholderBanner('⚠️ Ошибка скана', roomState.error_message.slice(0, 72), '#f87171');
+        } else {
+          drawPlaceholderBanner('⚡ Жду скан', 'Комната #' + roomId + ' • Сделайте Back Tap в бою', '#93c5fd');
+        }
+        return;
+      }
+
+      // Draw active enemy deck
+      ctx.fillStyle = '#0f172a';
+      roundRect(ctx, 2, 2, w - 4, h - 4, 16);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#283750';
+      ctx.stroke();
+
+      const idx = Math.max(0, Math.min(roomState.active_enemy_deck_index || 0, roomState.enemy_decks.length - 1));
+      const deck = roomState.enemy_decks[idx];
+      const enemyName = (roomState.enemy_profile?.name || 'Враг').slice(0, 16);
+      const refPct = roomState.per_enemy_ref_win_pct?.[idx];
+      const age = deck.battle_age || roomState.enemy_last_battle_age;
+      const isUsed = (roomState.enemy_deck_statuses?.[idx] || 'AVAILABLE') === 'USED';
+
+      const parts = [`${idx + 1}/${roomState.enemy_decks.length}`, enemyName, `💧${deck.avg_elixir}`];
+      if (refPct != null) parts.push(`${refPct}%`);
+      if (age) parts.push(age);
+      if (isUsed) parts.push('✓ СЫГРАНА');
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '800 14px -apple-system, sans-serif';
+      ctx.fillText(parts.join(' • '), 14, 22);
+
+      // Right-aligned my war deck win % chips
+      const chances = roomState.per_enemy_my_win_chances?.[idx] || [];
+      if (chances.length && roomState.config?.show_my_war_win_pct) {
+        const vals = chances.map((c) => c.win_chance_percent);
+        const best = Math.max(...vals), worst = Math.min(...vals);
+        let rx = w - 14;
+        ctx.font = '800 13px -apple-system, sans-serif';
+        ctx.textAlign = 'right';
+        for (let i = chances.length - 1; i >= 0; i--) {
+          const c = chances[i];
+          const txt = `К${c.deck_index + 1}:${c.win_chance_percent}%`;
+          let col = '#e2e8f0';
+          if (chances.length > 1 && best !== worst) {
+            if (c.win_chance_percent === best) col = '#4ade80';
+            else if (c.win_chance_percent === worst) col = c.win_chance_percent >= 46 ? '#fb923c' : '#f87171';
+          } else if (c.win_chance_percent >= 56) col = '#4ade80';
+          ctx.fillStyle = col;
+          ctx.fillText(txt, rx, 22);
+          rx -= ctx.measureText(txt).width + 12;
+        }
+        ctx.textAlign = 'left';
+      }
+
+      const cards = deck.cards.slice(0, 8);
+      if (pipLayout === 'STRIP_8X1') {
+        const padX = 12, topY = 32, gap = 7;
+        const cw = Math.floor((w - padX * 2 - gap * 7) / 8);
+        const ch = h - topY - 10;
+        cards.forEach((c, i) => drawCardOnCanvas(c, padX + i * (cw + gap), topY, cw, ch));
+      } else {
+        const padX = 14, topY = 34, gap = 8;
+        const cw = Math.floor((w - padX * 2 - gap * 3) / 4);
+        const ch = Math.floor((h - topY - 12 - gap) / 2);
+        cards.forEach((c, i) => {
+          const r = Math.floor(i / 4), col = i % 4;
+          drawCardOnCanvas(c, padX + col * (cw + gap), topY + r * (ch + gap), cw, ch);
+        });
+      }
+    }
+
+    /* ---------- iOS Safari & Desktop PiP Launchers ---------- */
+    async function startPipWindow() {
+      unlockAudio();
+      drawPipCanvas();
+      usingMp4Fallback = false;
+
+      try {
+        if (typeof canvas.captureStream === 'function') {
+          if (!canvasStream) {
+            canvasStream = canvas.captureStream(2);
+            video.srcObject = canvasStream;
+          }
+          await video.play();
+        } else {
+          return await startMp4FallbackPip();
+        }
+
+        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+          await video.requestPictureInPicture();
+          toast('PiP-окно запущено');
+          return;
+        }
+        if (typeof video.webkitSetPresentationMode === 'function' &&
+            video.webkitSupportsPresentationMode &&
+            video.webkitSupportsPresentationMode('picture-in-picture')) {
+          video.webkitSetPresentationMode('picture-in-picture');
+          toast('PiP-окно запущено');
+          return;
+        }
+        if (typeof video.webkitEnterFullscreen === 'function') {
+          video.webkitEnterFullscreen();
+          toast('Смахните вверх для закрепления PiP поверх игры');
+          return;
+        }
+        toast('Откройте в Safari на iPhone/iPad для системного PiP');
+      } catch (err) {
+        console.warn('captureStream PiP failed, trying MP4 fallback:', err);
+        await startMp4FallbackPip();
+      }
+    }
+
+    async function startMp4FallbackPip() {
+      unlockAudio();
+      usingMp4Fallback = true;
+      video.srcObject = null;
+      video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${Date.now()}`;
+      try {
+        await video.play();
+        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+          await video.requestPictureInPicture();
+        } else if (typeof video.webkitSetPresentationMode === 'function') {
+          video.webkitSetPresentationMode('picture-in-picture');
+        } else if (typeof video.webkitEnterFullscreen === 'function') {
+          video.webkitEnterFullscreen();
+        }
+        toast('Запущен резервный MP4 PiP');
+      } catch (e) {
+        toast('Нажмите ещё раз для запуска видео-потока');
+      }
+    }
+
+    // Keep canvas stream ticking gently at 1 Hz so iOS Safari never freezes the MediaStream
+    setInterval(() => { drawPipCanvas(); }, 1000);
+
+    /* ---------- Page Rendering ---------- */
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function pctCol(p) {
+      return p >= 56 ? 'var(--green)' : p >= 46 ? 'var(--yellow)' : 'var(--red)';
+    }
+
+    function renderCardHtml(card) {
+      const f = (card.card_form || 'NORMAL').toUpperCase();
+      const cls = f === 'EVOLUTION' ? 'evo' : f === 'HERO' ? 'hero' : f === 'CHAMPION' ? 'champ' : '';
+      const lbl = f === 'EVOLUTION' ? 'EVO' : f === 'HERO' ? 'HERO' : f === 'CHAMPION' ? '★' : '';
       const primary = card.effective_icon_url || card.icon_url || '';
-      const fallback = card.icon_url || '';
+      const fb = card.icon_url || '';
       return `
-        <div class="card-cell ${cls}" title="${esc(card.name)} (${card.elixir_cost} эл.)">
+        <div class="c-cell ${cls}" title="${esc(card.name)}">
           <img src="${esc(primary)}" alt="${esc(card.name)}" loading="lazy"
-               onerror="if(this.src!==this.dataset.fb && this.dataset.fb){this.src=this.dataset.fb;}"
-               data-fb="${esc(fallback)}" />
-          <span class="elixir-drop">${card.elixir_cost}</span>
-          ${badgeLabel ? `<span class="form-badge ${cls}">${badgeLabel}</span>` : ''}
-          <span class="lvl-badge ${cls}">${card.normalized_level}</span>
+               data-fb="${esc(fb)}" onerror="if(this.dataset.fb && this.src!==this.dataset.fb)this.src=this.dataset.fb;" />
+          <span class="el-badge">${card.elixir_cost}</span>
+          ${lbl ? `<span class="f-badge ${cls}">${lbl}</span>` : ''}
         </div>`;
     }
 
-    function renderWarChips(chances) {
-      if (!chances || !chances.length) return '';
+    function renderChipsHtml(chances) {
+      if (!chances || !chances.length || !roomState?.config?.show_my_war_win_pct) return '';
       const vals = chances.map((c) => c.win_chance_percent);
-      const best = Math.max(...vals);
-      const worst = Math.min(...vals);
-      const html = chances.map((c) => {
+      const best = Math.max(...vals), worst = Math.min(...vals);
+      return `<div class="chips-row">${chances.map((c) => {
         const p = c.win_chance_percent;
         let col = p >= 56 ? 'var(--green)' : p >= 46 ? '#e2e8f0' : 'var(--red)';
         if (chances.length > 1 && best !== worst) {
           if (p === best) col = 'var(--green)';
           else if (p === worst) col = p >= 46 ? 'var(--orange)' : 'var(--red)';
         }
-        return `<div class="win-chip" style="color:${col};border-color:${col};">К${c.deck_index + 1}: ${p}%</div>`;
-      }).join('');
-      return `<div class="chips-row">${html}</div>`;
+        return `<div class="w-chip" style="color:${col};border-color:${col};">К${c.deck_index + 1}: ${p}%</div>`;
+      }).join('')}</div>`;
     }
 
-    function renderDecks(containerId, decks, statuses, side, state) {
-      const el = document.getElementById(containerId);
+    function renderDecksGrid(boxId, decks, statuses, side) {
+      const box = document.getElementById(boxId);
       if (!decks || !decks.length) {
-        el.innerHTML = `<div class="empty-state">${
+        box.innerHTML = `<div class="empty-box">${
           side === 'enemy'
-            ? 'Колод пока нет. Нажмите <b>📸 Скан</b>, вставьте скриншот (Ctrl+V) или используйте <b>iPhone Back Tap</b>.'
-            : 'Укажите ваш тег игрока в ⚙️ Настройках, чтобы видеть % побед ваших колод.'
+            ? 'Жду фоновый скан с iPhone Back Tap (или нажмите «📸 Тест-скан»).'
+            : 'Укажите свой тег игрока в блоке «⚙️ Мой тег и режим», чтобы видеть % побед ваших колод.'
         }</div>`;
         return;
       }
-
-      el.innerHTML = `<div class="decks-grid">${decks.map((deck, idx) => {
+      box.innerHTML = `<div class="decks-grid">${decks.map((d, idx) => {
         const st = (statuses && statuses[idx]) || 'AVAILABLE';
         const isUsed = st === 'USED';
         const isActive = st === 'ACTIVE';
-        const refPct = side === 'enemy' ? state.per_enemy_ref_win_pct?.[idx] : null;
-        const chipsHtml = side === 'enemy' ? renderWarChips(state.per_enemy_my_win_chances?.[idx]) : '';
-        const nextUsed = isUsed ? 'AVAILABLE' : 'USED';
-        const nextActive = isActive ? 'AVAILABLE' : 'ACTIVE';
+        const isFocus = side === 'enemy' && idx === (roomState.active_enemy_deck_index || 0);
+        const refPct = side === 'enemy' ? roomState.per_enemy_ref_win_pct?.[idx] : null;
+        const ageTxt = d.battle_age ? ` • ⏱ ${esc(d.battle_age)}` : '';
         return `
-          <div class="deck-card ${isUsed ? 'is-used' : ''} ${isActive ? 'is-active' : ''}">
-            <div class="deck-header">
+          <div class="deck-card ${isUsed ? 'is-used' : ''} ${isFocus ? 'is-pip-focus' : ''}">
+            <div class="deck-top">
               <div>
-                <div class="deck-title">Колода ${idx + 1}/${decks.length} • 💧${deck.avg_elixir}</div>
-                <div class="deck-meta">${esc(deck.win_condition)} • ${esc(deck.source_label)}</div>
+                <div class="deck-title">#${idx + 1}/${decks.length} • 💧${d.avg_elixir} • ${esc(d.win_condition)}</div>
+                <div class="deck-sub">${esc(d.source_label)}${ageTxt}</div>
               </div>
-              ${refPct != null ? `<span class="win-badge" style="color:${winColor(refPct)}">${refPct}%</span>` : ''}
+              ${refPct != null ? `<span class="pct-pill" style="color:${pctCol(refPct)}">${refPct}%</span>` : ''}
             </div>
-            <div class="cards-4x2">${deck.cards.map(renderCardCell).join('')}</div>
-            ${chipsHtml}
-            <div class="deck-footer">
-              <span class="deck-meta">${isUsed ? '✓ Отмечена как сыгранная' : isActive ? '⚔️ В бою сейчас' : 'Доступна'}</span>
-              <div class="deck-btns">
-                <button class="btn ${isActive ? 'active-btn' : ''}" onclick="setDeckStatus('${side}', ${idx}, '${nextActive}')">
-                  ${side === 'enemy' ? (isActive ? '⚔️ Играет' : 'Играет') : (isActive ? '⚔️ Играю' : 'Играю')}
+            <div class="cards-4x2">${d.cards.map(renderCardHtml).join('')}</div>
+            ${side === 'enemy' ? renderChipsHtml(roomState.per_enemy_my_win_chances?.[idx]) : ''}
+            <div class="deck-foot">
+              ${side === 'enemy'
+                ? `<button class="btn ${isFocus ? 'primary' : ''}" onclick="focusEnemyDeck(${idx})">📺 В PiP</button>`
+                : `<span class="deck-sub">${isUsed ? '✓ Сыграна' : isActive ? '⚔️ Активна' : 'Готова'}</span>`}
+              <div style="display:flex;gap:6px;">
+                <button class="btn ${isActive ? 'active' : ''}" onclick="setDeckStatus('${side}', ${idx}, '${isActive ? 'AVAILABLE' : 'ACTIVE'}')">
+                  ${side === 'enemy' ? '⚔️ Играет' : '⚔️ Играю'}
                 </button>
-                <button class="btn ${isUsed ? 'used-btn' : ''}" onclick="setDeckStatus('${side}', ${idx}, '${nextUsed}')">
+                <button class="btn ${isUsed ? 'used' : ''}" onclick="setDeckStatus('${side}', ${idx}, '${isUsed ? 'AVAILABLE' : 'USED'}')">
                   ${isUsed ? '✓ Сыграна' : 'Сыграна'}
                 </button>
               </div>
@@ -606,64 +901,105 @@
       }).join('')}</div>`;
     }
 
-    function renderState(state) {
-      currentState = state;
-      const bar = document.getElementById('statusBar');
-      bar.className = 'status-bar' + (
-        state.is_scanning ? ' scanning'
-        : state.error_message ? ' error'
-        : state.is_suspected_bot ? ' bot' : ''
-      );
-      document.getElementById('statusText').textContent = state.error_message || state.status_message;
+    function applyState(st) {
+      const isNewScan = lastSeenScanSeq >= 0 && st.scan_seq > lastSeenScanSeq;
+      lastSeenScanSeq = st.scan_seq;
+      roomState = st;
 
-      const subParts = [];
-      if (state.enemy_profile) {
-        subParts.push(`Противник: ${state.enemy_profile.name} (${state.enemy_profile.tag})${state.enemy_profile.clan_name ? ' • ' + state.enemy_profile.clan_name : ''}`);
-      } else if (state.last_scan_result?.opponent_name) {
-        subParts.push(`OCR: ${state.last_scan_result.opponent_name} (${state.last_scan_result.clan_name || 'без клана'}) • ${state.last_scan_result.model_used}`);
+      if (st.config?.pip_layout && !localStorage.getItem('cr_pip_layout')) {
+        pipLayout = st.config.pip_layout;
+        applyLayoutButtons();
       }
-      if (state.last_scan_duration_ms) subParts.push(`${state.last_scan_duration_ms} мс`);
-      document.getElementById('statusSub').textContent = subParts.join(' • ');
+      document.getElementById('chkWarPct').checked = !!st.config?.show_my_war_win_pct;
+      if (document.activeElement !== document.getElementById('inpMyTag')) {
+        document.getElementById('inpMyTag').value = st.config?.player_tag || '';
+      }
+      document.getElementById('selFallbackMode').value = st.config?.fallback_game_mode || 'WAR';
+      document.getElementById('chkAutoMode').checked = st.config?.auto_detect_mode !== false;
+      refreshShortcutUrl();
 
-      document.getElementById('modeBadge').textContent = 'Режим: ' + (state.config?.game_mode || 'WAR');
-      document.getElementById('enemyHeading').textContent = state.enemy_profile
-        ? `Колоды врага: ${state.enemy_profile.name}`
-        : 'Колоды противника';
-      document.getElementById('myHeading').textContent = state.my_profile
-        ? `Мои колоды: ${state.my_profile.name}${state.my_decks_from_cache ? ' (с кэшем КВ)' : ''}`
-        : 'Мои колоды';
+      // Status pill
+      const scanDot = document.getElementById('scanDot');
+      const scanTxt = document.getElementById('scanStateText');
+      if (st.is_scanning) {
+        scanDot.className = 'dot scan';
+        scanTxt.textContent = 'Сканирую...';
+      } else if (st.is_name_hidden) {
+        scanDot.className = 'dot warn';
+        scanTxt.textContent = 'Ник скрыт режимом';
+      } else if (st.enemy_decks?.length) {
+        scanDot.className = 'dot';
+        scanTxt.textContent = `${st.enemy_profile?.name || 'Враг'} (${st.enemy_decks.length} кол.)`;
+      } else {
+        scanDot.className = 'dot warn';
+        scanTxt.textContent = st.error_message ? 'Ошибка' : 'Жду скан';
+      }
 
-      const adv = document.getElementById('advisorBanner');
-      if (state.duel_recommendation) {
-        const r = state.duel_recommendation;
+      // PiP quick deck switcher buttons
+      const sw = document.getElementById('pipDeckSwitchRow');
+      if (st.enemy_decks?.length > 1) {
+        sw.innerHTML = st.enemy_decks.map((_, i) =>
+          `<button class="btn ${i === st.active_enemy_deck_index ? 'primary' : ''}" onclick="focusEnemyDeck(${i})">PiP: ${i + 1}/${st.enemy_decks.length}</button>`
+        ).join('');
+      } else {
+        sw.innerHTML = '';
+      }
+
+      // Advisor
+      const adv = document.getElementById('advisorBox');
+      if (st.duel_recommendation) {
+        const r = st.duel_recommendation;
         adv.style.display = 'flex';
         adv.innerHTML = `
           <div>
-            <div class="advisor-title">🏆 Совет на следующий раунд Дуэли: Колода #${r.recommended_my_deck_index + 1}</div>
-            <div class="advisor-sub">Средний шанс: <b>${r.avg_win_chance}%</b> • Худший матчап: <b>${r.worst_win_chance}%</b></div>
-          </div>
-          ${state.active_matchup ? `<div class="win-badge" style="font-size:15px;color:${winColor(state.active_matchup.win_chance_percent)}">${state.active_matchup.win_chance_percent}% • ${esc(state.active_matchup.verdict)}</div>` : ''}`;
+            <div style="font-weight:800;color:var(--yellow);font-size:13.5px;">🏆 Совет на раунд Дуэли: Моя колода #${r.recommended_my_deck_index + 1}</div>
+            <div style="font-size:12px;color:#e2e8f0;">Средний шанс: <b>${r.avg_win_chance}%</b> • Худший: <b>${r.worst_win_chance}%</b></div>
+          </div>`;
       } else {
         adv.style.display = 'none';
       }
 
-      renderDecks('enemyDecksContainer', state.enemy_decks, state.enemy_deck_statuses, 'enemy', state);
-      renderDecks('myDecksContainer', state.my_decks, state.my_deck_statuses, 'my', state);
+      // Headings
+      document.getElementById('enemyTitle').textContent = st.enemy_profile
+        ? `Враг: ${st.enemy_profile.name}`
+        : (st.is_name_hidden ? '🙈 Ник скрыт режимом' : 'Колоды врага');
+      const metaParts = [st.effective_mode_title];
+      if (st.detected_mode_raw) metaParts.push(`OCR: ${st.detected_mode_raw}`);
+      if (st.enemy_last_battle_age) metaParts.push(`бой ${st.enemy_last_battle_age}`);
+      if (st.enemy_search_source) metaParts.push(st.enemy_search_source);
+      document.getElementById('enemyMeta').textContent = metaParts.filter(Boolean).join(' • ');
+
+      document.getElementById('myTitle').textContent = st.my_profile
+        ? `Мои колоды (${st.my_profile.name})`
+        : 'Мои колоды';
+      document.getElementById('myMeta').textContent = st.my_decks_from_cache ? '32 карты (с кэшем КВ)' : '';
+
+      renderDecksGrid('enemyDecksBox', st.enemy_decks, st.enemy_deck_statuses, 'enemy');
+      renderDecksGrid('myDecksBox', st.my_decks, st.my_deck_statuses, 'my');
+
+      drawPipCanvas();
+      if (isNewScan) {
+        playSoftChime();
+        if (usingMp4Fallback && !video.paused) {
+          video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${st.version}`;
+          video.play().catch(() => {});
+        }
+      }
     }
 
-    async function fetchRoom() {
+    /* ---------- API Actions & SSE / 1.5s Polling ---------- */
+    async function fetchState() {
       try {
         const r = await fetch('/api/rooms/' + encodeURIComponent(roomId));
-        if (r.ok) renderState(await r.json());
+        if (r.ok) applyState(await r.json());
       } catch {}
     }
 
     function startPolling() {
       if (pollTimer) return;
-      const badge = document.getElementById('connBadge');
-      badge.className = 'live-dot poll';
-      badge.innerHTML = '<span></span>Poll 2s';
-      pollTimer = setInterval(fetchRoom, 2000);
+      document.getElementById('connDot').className = 'dot warn';
+      document.getElementById('connText').textContent = 'На связи (1.5с)';
+      pollTimer = setInterval(fetchState, 1500);
     }
     function stopPolling() {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -675,19 +1011,25 @@
         eventSource = new EventSource('/api/rooms/' + encodeURIComponent(roomId) + '/events');
         eventSource.onopen = () => {
           stopPolling();
-          const badge = document.getElementById('connBadge');
-          badge.className = 'live-dot';
-          badge.innerHTML = '<span></span>SSE Live';
+          document.getElementById('connDot').className = 'dot';
+          document.getElementById('connText').textContent = 'На связи';
         };
         eventSource.onmessage = (e) => {
-          try { renderState(JSON.parse(e.data)); } catch {}
+          try { applyState(JSON.parse(e.data)); } catch {}
         };
-        eventSource.onerror = () => {
-          startPolling();
-        };
+        eventSource.onerror = () => startPolling();
       } catch {
         startPolling();
       }
+    }
+
+    async function focusEnemyDeck(idx) {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/select-enemy-deck`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deck_index: idx }),
+      });
+      if (r.ok) applyState(await r.json());
     }
 
     async function setDeckStatus(side, idx, status) {
@@ -696,90 +1038,78 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status }),
       });
-      if (r.ok) renderState(await r.json());
+      if (r.ok) applyState(await r.json());
     }
 
-    async function resetDuel() {
-      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/reset-duel`, { method: 'POST' });
-      if (r.ok) { renderState(await r.json()); showToast('Отметки сброшены'); }
-    }
-
-    async function clearEnemy() {
-      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/clear`, { method: 'POST' });
-      if (r.ok) { renderState(await r.json()); showToast('Очищено'); }
-    }
-
-    async function refreshMyProfile() {
-      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/my-profile/refresh`, { method: 'POST' });
-      if (r.ok) {
-        renderState(await r.json());
-        showToast('Мои колоды обновлены');
-      } else {
-        const err = await r.json().catch(() => ({}));
-        showToast(err.detail || 'Ошибка обновления');
-      }
-    }
-
-    async function saveSettings() {
+    async function saveRoomPrefs(silent) {
       const body = {
-        player_tag: document.getElementById('cfgPlayerTag').value.trim(),
-        game_mode: document.getElementById('cfgMode').value,
-        show_my_war_win_pct: document.getElementById('cfgShowWarPct').checked,
-        supercell_base_url: document.getElementById('cfgBaseUrl').value.trim(),
+        player_tag: document.getElementById('inpMyTag').value.trim(),
+        fallback_game_mode: document.getElementById('selFallbackMode').value,
+        auto_detect_mode: document.getElementById('chkAutoMode').checked,
+        show_my_war_win_pct: document.getElementById('chkWarPct').checked,
+        pip_layout: pipLayout,
+        sound_on_scan: soundEnabled,
       };
-      const sc = document.getElementById('cfgScToken').value.trim();
-      const gm = document.getElementById('cfgGeminiKey').value.trim();
-      if (sc) body.supercell_token = sc;
-      if (gm) body.gemini_api_key = gm;
-
       const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (r.ok) {
-        renderState(await r.json());
-        document.getElementById('cfgScToken').value = '';
-        document.getElementById('cfgGeminiKey').value = '';
-        closeModal('settingsModal');
-        showToast('Настройки сохранены');
+        applyState(await r.json());
+        if (!silent) toast('Сохранено');
       }
     }
 
-    async function uploadScreenshot(file) {
+    async function refreshMyDecks() {
+      await saveRoomPrefs(true);
+      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/my-profile/refresh`, { method: 'POST' });
+      if (r.ok) { applyState(await r.json()); toast('Мои колоды обновлены'); }
+      else { const e = await r.json().catch(() => ({})); toast(e.detail || 'Ошибка'); }
+    }
+
+    async function resetDuel() {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/reset-duel`, { method: 'POST' });
+      if (r.ok) { applyState(await r.json()); toast('Отметки сброшены'); }
+    }
+
+    async function clearRoom() {
+      const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/clear`, { method: 'POST' });
+      if (r.ok) { applyState(await r.json()); toast('Очищено'); }
+    }
+
+    async function uploadTestScan(file) {
       const fd = new FormData();
       fd.append('file', file);
-      showToast('Отправка скриншота...');
-      const r = await fetch(shortcutUrl(), { method: 'POST', body: fd });
+      toast('Отправка скриншота...');
+      const r = await fetch(scanEndpointUrl(), { method: 'POST', body: fd });
+      const data = await r.json().catch(() => ({}));
       if (r.ok) {
-        const data = await r.json();
-        if (data.state) renderState(data.state);
-        showToast(data.summary || 'Готово');
+        if (data.state) applyState(data.state);
+        toast(data.summary || 'Готово');
       } else {
-        const err = await r.json().catch(() => ({}));
-        showToast(err.detail || 'Ошибка сканирования');
+        toast(data.detail || 'Ошибка скана');
       }
     }
 
-    document.getElementById('fileUpload').addEventListener('change', (e) => {
-      const file = e.target.files?.[0];
-      if (file) uploadScreenshot(file);
+    document.getElementById('fileInput').addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (f) uploadTestScan(f);
       e.target.value = '';
     });
 
-    // Paste screenshot directly with Ctrl+V / Cmd+V
     window.addEventListener('paste', (e) => {
-      const items = e.clipboardData?.items || [];
-      for (const item of items) {
+      for (const item of (e.clipboardData?.items || [])) {
         if (item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) uploadScreenshot(file);
+          const f = item.getAsFile();
+          if (f) uploadTestScan(f);
           break;
         }
       }
     });
 
-    fetchRoom();
+    drawPipCanvas();
+    fetchState();
     connectSSE();
   </script>
 </body>

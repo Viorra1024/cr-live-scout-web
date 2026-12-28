@@ -11,9 +11,8 @@ JPEG_QUALITY = 85
 
 def crop_and_encode_header(image_bytes: bytes) -> bytes:
     """
-    Crops top 32% of a Clash Royale screenshot (includes iOS Dynamic Island / status bar +
-    opponent name & clan), normalizes width to 1080..1440px so Pass Royale gradient fonts
-    stay crisp, and encodes as JPEG 85%.
+    Crops top 32% of an iOS/Android Clash Royale screenshot (below Dynamic Island / status bar),
+    normalizes width to >=1080px so Pass Royale gradient nicknames remain sharp, and saves JPEG 85%.
     """
     with Image.open(io.BytesIO(image_bytes)) as img:
         img = ImageOps.exif_transpose(img).convert("RGB")
@@ -26,11 +25,9 @@ def crop_and_encode_header(image_bytes: bytes) -> bytes:
             new_w = MIN_TARGET_WIDTH
             new_h = max(1, int(ch * (new_w / cw)))
             cropped = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        elif cw < MIN_TARGET_WIDTH and cw > 0:
+        elif 0 < cw < MIN_TARGET_WIDTH:
             scale = min(2.0, MIN_TARGET_WIDTH / cw)
-            new_w = int(cw * scale)
-            new_h = max(1, int(ch * scale))
-            cropped = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+            cropped = cropped.resize((int(cw * scale), max(1, int(ch * scale))), Image.Resampling.LANCZOS)
 
         out = io.BytesIO()
         cropped.save(out, format="JPEG", quality=JPEG_QUALITY, optimize=True)

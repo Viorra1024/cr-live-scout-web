@@ -1,23 +1,27 @@
-# CR Live Scout — Web Companion
+# CR Live Scout — iOS PiP Web Companion (`web_companion/`)
 
-Лёгкий веб-компаньон на **FastAPI + HTML/JS** для анализа колод противника в Clash Royale с iPhone (через Back Tap / Shortcuts) и просмотра результатов в реальном времени на iPad, ноутбуке или втором телефоне.
+Лёгкий веб-компаньон на **FastAPI + HTML/JS Canvas PiP** для iPhone (фоновый PiP поверх Clash Royale без сворачивания игры) и планшета/ноутбука по общей ссылке `/room/{room_id}`.
 
-## Возможности
-- **`POST /api/scan?room=<id>`** — принимает скриншот (multipart `file`, raw binary из iOS Shortcuts или JSON `image_base64`), обрезает верхние 32%, распознаёт ник/клан через Gemini Vision (авто-выбор и fallback моделей `flash-lite`/`flash`), находит игрока через параллельный «клановый мост» в Supercell API / RoyaleAPI Proxy, парсит EVO/HERO/Champion и соблюдает строгое правило 32 уникальных карт в КВ.
-- **`GET /room/{room_id}`** — адаптивный интерфейс с мгновенным обновлением по **SSE** (и авто-фолбэком на polling каждые 2 сек), сеткой до 4 колод врага 4×2, чипами `% побед` ваших несыгранных колод КВ, кнопками **«Сыграна» / «Играет»** и советником для Дуэли.
-- **iPhone Shortcuts (Back Tap)** — встроенная кнопка с копированием URL и пошаговой инструкцией.
+## Принцип работы на iPhone («запустить один раз до игры»)
+1. Откройте `https://<ваш-домен>/room/ios1` в Safari на iPhone **перед запуском игры**.
+2. Нажмите большую кнопку **«📺 Запустить PiP / Окно»** и смахните Safari вверх — компактное окно **«Жду скан»** закрепится поверх Clash Royale.
+3. Во время загрузки боя сделайте **Back Tap** (двойное/тройное касание задней крышки): iPhone Shortcut в фоне отправит скриншот на `POST /api/scan?room=ios1` **без шага «Открыть URL»**.
+4. Открытая в фоне вкладка Safari через SSE/polling (1–1.5 сек) перерисует `<canvas>`, и плавающее PiP-окно обновится прямо поверх арены.
+
+## Ключевые эндпоинты
+- `POST /api/scan?room={room_id}&my_tag={tag}` — Gemini Vision OCR (`detected_mode`, `league_medals`, `name_hidden`) + 3-ступенчатый каскад поиска (2 волны по кланам → кэш лидерборда Path of Legends ±60 медалей → SQLite-кэш игроков) + правило 32 карт КВ и иконки EVO/HERO.
+- `GET /room/{room_id}` — пульт комнаты с `canvas.captureStream(2)` → PiP (`8×1` `960×180` или `4×2` `640×320`), звуковым сигналом и карточками до 4 колод врага.
+- `GET /api/room/{room_id}/pip.mp4` — резервный короткий зацикленный H.264 MP4 (Pillow + FFmpeg), если `captureStream` недоступен на конкретной версии iOS.
 
 ## Локальный запуск
 ```bash
+cd web_companion
 pip install -r requirements.txt
 export SUPERCELL_API_TOKEN="..."
 export GEMINI_API_KEY="..."
-export DEFAULT_PLAYER_TAG="#..."
+export SUPERCELL_BASE_URL="https://proxy.royaleapi.dev/v1"
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-## Бесплатный деплой на Render (HTTPS)
-1. Залейте папку `CRLiveScoutWeb` в GitHub-репозиторий.
-2. На [render.com](https://render.com) выберите **New → Blueprint** и укажите репозиторий (используется `render.yaml`).
-3. Задайте переменные окружения `SUPERCELL_API_TOKEN`, `GEMINI_API_KEY`, `DEFAULT_PLAYER_TAG` (для `proxy.royaleapi.dev` в Supercell Developer Portal укажите IP `45.79.218.79`).
-4. Откройте выданную HTTPS-ссылку вида `https://cr-live-scout-web.onrender.com/room/war1`.
+## Деплой на Render (бесплатный HTTPS)
+Подключите репозиторий на [render.com](https://render.com) через **New → Blueprint** (`render.yaml`) и задайте `SUPERCELL_API_TOKEN`, `GEMINI_API_KEY` (и опционально `DEFAULT_PLAYER_TAG`).

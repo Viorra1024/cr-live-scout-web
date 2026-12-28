@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from .models import CardInfo, DeckInfo, GameMode, PlayerProfile
+from .models import CardInfo, DeckInfo, GameMode, PlayerProfile, format_battle_age
 
 WAR_BATTLE_TYPES = {
     "riverRacePvP",
@@ -10,14 +10,15 @@ WAR_BATTLE_TYPES = {
     "riverRaceDuelColosseum",
     "boatBattle",
 }
-
 LADDER_BATTLE_TYPES = {"PvP", "trail"}
 PATH_OF_LEGEND_TYPES = {"pathOfLegend", "ranked"}
+TOURNAMENT_TYPES = {"tournament", "globalTournament"}
 CHALLENGE_TYPES = {
     "challenge",
     "grandChallenge",
     "classicChallenge",
     "tournament",
+    "globalTournament",
     "friendly",
     "draftChallenge",
     "suddenDeath",
@@ -25,33 +26,12 @@ CHALLENGE_TYPES = {
 }
 
 PRIMARY_WIN_CONDITIONS = [
-    "Hog Rider",
-    "Balloon",
-    "Royal Giant",
-    "Goblin Barrel",
-    "Golem",
-    "Lava Hound",
-    "Graveyard",
-    "X-Bow",
-    "Mortar",
-    "Electro Giant",
-    "Goblin Giant",
-    "Giant",
-    "Elixir Golem",
-    "Ram Rider",
-    "Battle Ram",
-    "Royal Hogs",
-    "Wall Breakers",
-    "Goblin Drill",
-    "Three Musketeers",
-    "Sparky",
-    "Miner",
-    "Skeleton Barrel",
-    "Rune Giant",
-    "Suspicious Bush",
-    "P.E.K.K.A",
-    "Mega Knight",
-    "Rocket",
+    "Hog Rider", "Balloon", "Royal Giant", "Goblin Barrel", "Golem",
+    "Lava Hound", "Graveyard", "X-Bow", "Mortar", "Electro Giant",
+    "Goblin Giant", "Giant", "Elixir Golem", "Ram Rider", "Battle Ram",
+    "Royal Hogs", "Wall Breakers", "Goblin Drill", "Three Musketeers",
+    "Sparky", "Miner", "Skeleton Barrel", "Rune Giant", "Suspicious Bush",
+    "P.E.K.K.A", "Mega Knight", "Rocket",
 ]
 
 
@@ -156,6 +136,7 @@ def build_deck_info(
         win_condition=detect_win_condition(cards),
         source_label=source_label,
         battle_time=battle_time,
+        battle_age=format_battle_age(battle_time),
     )
 
 
@@ -180,8 +161,17 @@ def parse_player_profile(data: dict[str, Any]) -> PlayerProfile:
     )
 
 
+def extract_latest_battle_time(battlelog: list[dict[str, Any]]) -> Optional[str]:
+    for b in battlelog:
+        if isinstance(b, dict):
+            bt = str(b.get("battleTime") or "").strip()
+            if bt:
+                return bt
+    return None
+
+
 def enforce_32_card_rule(ordered_candidates: list[DeckInfo]) -> list[DeckInfo]:
-    """Strict 32-unique-cards rule: at most 4 decks, zero card overlap across decks."""
+    """Strict 32-unique-cards rule: max 4 war decks, zero card overlap across decks."""
     selected: list[DeckInfo] = []
     used_card_keys: set[str] = set()
     seen_deck_ids: set[str] = set()
@@ -189,16 +179,13 @@ def enforce_32_card_rule(ordered_candidates: list[DeckInfo]) -> list[DeckInfo]:
     for deck in ordered_candidates:
         if len(selected) >= 4:
             break
-        if len(deck.cards) != 8:
-            continue
-        if deck.id in seen_deck_ids:
+        if len(deck.cards) != 8 or deck.id in seen_deck_ids:
             continue
         deck_keys = [_card_unique_key(c) for c in deck.cards]
         if len(set(deck_keys)) != 8:
             continue
         if any(k in used_card_keys for k in deck_keys):
             continue
-
         seen_deck_ids.add(deck.id)
         used_card_keys.update(deck_keys)
         selected.append(deck)
@@ -213,7 +200,6 @@ def extract_strict_war_decks(battlelog: list[dict[str, Any]]) -> list[DeckInfo]:
         btype = str(battle.get("type") or "")
         if btype not in WAR_BATTLE_TYPES:
             continue
-
         battle_time = str(battle.get("battleTime") or "").strip() or None
         team = battle.get("team")
         if not isinstance(team, list) or not team or not isinstance(team[0], dict):
@@ -233,11 +219,10 @@ def extract_strict_war_decks(battlelog: list[dict[str, Any]]) -> list[DeckInfo]:
                 if not isinstance(round_obj, dict):
                     continue
                 cards_arr = round_obj.get("cards")
-                if not isinstance(cards_arr, list):
-                    continue
-                cards = parse_cards_array(cards_arr)
-                if len(cards) == 8:
-                    candidates.append(build_deck_info(cards, f"{label} (Раунд {r_idx + 1})", battle_time))
+                if isinstance(cards_arr, list):
+                    cards = parse_cards_array(cards_arr)
+                    if len(cards) == 8:
+                        candidates.append(build_deck_info(cards, f"{label} (Раунд {r_idx + 1})", battle_time))
         else:
             cards_arr = player_entry.get("cards")
             if isinstance(cards_arr, list):
@@ -248,11 +233,8 @@ def extract_strict_war_decks(battlelog: list[dict[str, Any]]) -> list[DeckInfo]:
     return enforce_32_card_rule(candidates)
 
 
-def merge_war_decks_with_cache(
-    fresh_war_decks: list[DeckInfo],
-    cached_war_decks: list[DeckInfo],
-) -> list[DeckInfo]:
-    return enforce_32_card_rule(fresh_war_decks + cached_war_decks)
+def merge_war_decks_with_cache(fresh: list[DeckInfo], cached: list[DeckInfo]) -> list[DeckInfo]:
+    return enforce_32_card_rule(fresh + cached)
 
 
 def _extract_mode_decks(
@@ -260,16 +242,18 @@ def _extract_mode_decks(
     allowed_types: set[str],
     mode_label: str,
     fallback_current_deck: Optional[DeckInfo],
+    substring_match: Optional[str] = None,
 ) -> list[DeckInfo]:
     result: list[DeckInfo] = []
     seen_ids: set[str] = set()
-    is_challenge = allowed_types is CHALLENGE_TYPES
 
     for battle in battlelog:
         if not isinstance(battle, dict):
             continue
         btype = str(battle.get("type") or "")
-        matches = (btype in allowed_types) or (is_challenge and "challenge" in btype.lower())
+        matches = (btype in allowed_types) or (
+            substring_match is not None and substring_match in btype.lower()
+        )
         if not matches:
             continue
 
@@ -299,20 +283,14 @@ def parse_decks_for_mode(
     mode: GameMode,
     player_profile: Optional[PlayerProfile] = None,
 ) -> list[DeckInfo]:
+    cur = player_profile.current_deck if player_profile else None
     if mode == GameMode.WAR:
         return extract_strict_war_decks(battlelog)
     if mode == GameMode.LADDER:
-        return _extract_mode_decks(
-            battlelog,
-            LADDER_BATTLE_TYPES,
-            "Трофейная дорога",
-            player_profile.current_deck if player_profile else None,
-        )
+        return _extract_mode_decks(battlelog, LADDER_BATTLE_TYPES, "Трофейная дорога", cur)
     if mode == GameMode.PATH_OF_LEGEND:
-        return _extract_mode_decks(
-            battlelog,
-            PATH_OF_LEGEND_TYPES,
-            "Путь легенд",
-            player_profile.current_deck if player_profile else None,
-        )
-    return _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Испытания", None)
+        return _extract_mode_decks(battlelog, PATH_OF_LEGEND_TYPES, "Путь легенд", cur)
+    if mode == GameMode.TOURNAMENT:
+        decks = _extract_mode_decks(battlelog, TOURNAMENT_TYPES, "Турнир", None, substring_match="tournament")
+        return decks or _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Турнир/Испытание", cur, substring_match="challenge")
+    return _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Испытания", None, substring_match="challenge")

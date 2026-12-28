@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from enum import Enum
+import re
 from typing import Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -9,6 +12,7 @@ class GameMode(str, Enum):
     WAR = "WAR"
     LADDER = "LADDER"
     PATH_OF_LEGEND = "PATH_OF_LEGEND"
+    TOURNAMENT = "TOURNAMENT"
     CHALLENGE = "CHALLENGE"
 
     @property
@@ -17,6 +21,7 @@ class GameMode(str, Enum):
             GameMode.WAR: "Клановые войны (Дуэли и 1v1)",
             GameMode.LADDER: "Трофейная дорога",
             GameMode.PATH_OF_LEGEND: "Путь легенд",
+            GameMode.TOURNAMENT: "Турнир",
             GameMode.CHALLENGE: "Испытания",
         }[self]
 
@@ -26,8 +31,30 @@ class GameMode(str, Enum):
             GameMode.WAR: "КВ / Дуэли",
             GameMode.LADDER: "Ладдер",
             GameMode.PATH_OF_LEGEND: "Путь легенд",
+            GameMode.TOURNAMENT: "Турнир",
             GameMode.CHALLENGE: "Испытания",
         }[self]
+
+    @staticmethod
+    def from_detected_mode(raw: Optional[str]) -> Optional["GameMode"]:
+        if not raw:
+            return None
+        low = raw.strip().lower()
+        mapping = {
+            "league": GameMode.PATH_OF_LEGEND,
+            "path_of_legend": GameMode.PATH_OF_LEGEND,
+            "pathoflegend": GameMode.PATH_OF_LEGEND,
+            "pol": GameMode.PATH_OF_LEGEND,
+            "ladder": GameMode.LADDER,
+            "trophy_road": GameMode.LADDER,
+            "clan_war": GameMode.WAR,
+            "clanwar": GameMode.WAR,
+            "war": GameMode.WAR,
+            "duel": GameMode.WAR,
+            "tournament": GameMode.TOURNAMENT,
+            "challenge": GameMode.CHALLENGE,
+        }
+        return mapping.get(low)
 
 
 class CardForm(str, Enum):
@@ -41,6 +68,11 @@ class DeckDuelStatus(str, Enum):
     AVAILABLE = "AVAILABLE"
     ACTIVE = "ACTIVE"
     USED = "USED"
+
+
+class PipLayoutMode(str, Enum):
+    STRIP_8X1 = "STRIP_8X1"  # ~960x180 thin top strip
+    GRID_4X2 = "GRID_4X2"    # ~640x320 4x2 grid
 
 
 class CardInfo(BaseModel):
@@ -109,6 +141,7 @@ class DeckInfo(BaseModel):
     win_condition: str
     source_label: str
     battle_time: Optional[str] = None
+    battle_age: Optional[str] = None
 
 
 class PlayerProfile(BaseModel):
@@ -138,10 +171,31 @@ class ClanMemberMatch(BaseModel):
     match_score: float
 
 
-class GeminiScanResult(BaseModel):
-    opponent_name: str
+class PolLeaderboardEntry(BaseModel):
+    tag: str
+    name: str
+    elo_rating: int
     clan_name: str = ""
-    opponent_trophies: Optional[int] = None
+    clan_tag: str = ""
+
+
+class CachedPlayerEntry(BaseModel):
+    tag: str
+    name: str
+    clan_name: str = ""
+    clan_tag: str = ""
+    trophies: int = 0
+    league_medals: Optional[int] = None
+    updated_at_ms: int = 0
+
+
+class GeminiScanResult(BaseModel):
+    opponent_name: str = ""
+    clan_name: str = ""
+    trophies: Optional[int] = None
+    league_medals: Optional[int] = None
+    name_hidden: bool = False
+    detected_mode: Optional[str] = None
     model_used: str = ""
     raw_response: str = ""
 
@@ -154,16 +208,6 @@ class MatchupAnalysis(BaseModel):
     anti_spam_hint: str
     building_hint: str
     elixir_cycle_hint: str
-
-    @property
-    def all_hints(self) -> list[str]:
-        return [
-            self.tank_defense_hint,
-            self.air_defense_hint,
-            self.anti_spam_hint,
-            self.building_hint,
-            self.elixir_cycle_hint,
-        ]
 
 
 class MyDeckWinChance(BaseModel):
@@ -180,8 +224,11 @@ class DuelRecommendation(BaseModel):
 
 class RoomConfig(BaseModel):
     player_tag: str = ""
-    game_mode: GameMode = GameMode.WAR
+    fallback_game_mode: GameMode = GameMode.WAR
+    auto_detect_mode: bool = True
     show_my_war_win_pct: bool = True
+    pip_layout: PipLayoutMode = PipLayoutMode.STRIP_8X1
+    sound_on_scan: bool = False
     supercell_base_url: str = "https://proxy.royaleapi.dev/v1"
     has_supercell_token: bool = False
     has_gemini_key: bool = False
@@ -189,8 +236,11 @@ class RoomConfig(BaseModel):
 
 class RoomConfigUpdate(BaseModel):
     player_tag: Optional[str] = None
-    game_mode: Optional[GameMode] = None
+    fallback_game_mode: Optional[GameMode] = None
+    auto_detect_mode: Optional[bool] = None
     show_my_war_win_pct: Optional[bool] = None
+    pip_layout: Optional[PipLayoutMode] = None
+    sound_on_scan: Optional[bool] = None
     supercell_base_url: Optional[str] = None
     supercell_token: Optional[str] = None
     gemini_api_key: Optional[str] = None
@@ -199,13 +249,22 @@ class RoomConfigUpdate(BaseModel):
 class RoomStatePublic(BaseModel):
     room_id: str
     version: int = 1
+    scan_seq: int = 0
     updated_at: float
     config: RoomConfig
+    effective_mode: GameMode = GameMode.WAR
+    effective_mode_title: str = "КВ / Дуэли"
+    detected_mode_raw: Optional[str] = None
     is_scanning: bool = False
-    status_message: str = "Готов к работе. Отправьте скриншот через iPhone Shortcuts или кнопку ниже."
+    is_name_hidden: bool = False
+    is_suspected_bot: bool = False
+    status_message: str = "Жду скан"
     error_message: Optional[str] = None
+    bot_message: Optional[str] = None
     last_scan_result: Optional[GeminiScanResult] = None
     last_scan_duration_ms: Optional[int] = None
+    enemy_last_battle_age: Optional[str] = None
+    enemy_search_source: Optional[str] = None
     my_profile: Optional[PlayerProfile] = None
     my_decks: list[DeckInfo] = Field(default_factory=list)
     my_decks_from_cache: bool = False
@@ -214,11 +273,43 @@ class RoomStatePublic(BaseModel):
     enemy_profile: Optional[PlayerProfile] = None
     enemy_decks: list[DeckInfo] = Field(default_factory=list)
     enemy_deck_statuses: dict[int, DeckDuelStatus] = Field(default_factory=dict)
-    is_suspected_bot: bool = False
-    bot_message: Optional[str] = None
+    active_enemy_deck_index: int = 0
     active_matchup: Optional[MatchupAnalysis] = None
     duel_recommendation: Optional[DuelRecommendation] = None
-    # Keyed by enemy deck index -> list of MyDeckWinChance for my not-yet-played decks
     per_enemy_my_win_chances: dict[int, list[MyDeckWinChance]] = Field(default_factory=dict)
-    # Keyed by enemy deck index -> single reference win % (my active/recommended deck vs that enemy deck)
     per_enemy_ref_win_pct: dict[int, int] = Field(default_factory=dict)
+
+
+_COMPACT_TS_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})")
+
+
+def parse_battle_epoch_sec(battle_time: Optional[str]) -> Optional[float]:
+    raw = (battle_time or "").strip()
+    if not raw:
+        return None
+    m = _COMPACT_TS_RE.match(raw)
+    if m:
+        y, mo, d, hh, mm, ss = (int(x) for x in m.groups())
+        try:
+            return datetime(y, mo, d, hh, mm, ss, tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def format_battle_age(battle_time: Optional[str], now_sec: Optional[float] = None) -> Optional[str]:
+    ts = parse_battle_epoch_sec(battle_time)
+    if ts is None:
+        return None
+    now = now_sec if now_sec is not None else datetime.now(timezone.utc).timestamp()
+    diff = max(0, int(now - ts))
+    if diff < 45:
+        return "только что"
+    if diff < 3600:
+        return f"{max(1, diff // 60)}м назад"
+    if diff < 86400:
+        return f"{diff // 3600}ч назад"
+    return f"{diff // 86400}д назад"

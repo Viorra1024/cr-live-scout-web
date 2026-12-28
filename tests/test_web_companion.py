@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import io
+import tempfile
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.deck_parser import extract_strict_war_decks, parse_cards_array
+from app.fuzzy_matcher import find_best_pol_leaderboard_match, rank_clans
+from app.gemini_client import parse_scan_json
+from app.main import app, gemini_client, store, supercell_client
+from app.models import (
+    CachedPlayerEntry,
+    CardForm,
+    ClanCandidate,
+    ClanMemberMatch,
+    DeckInfo,
+    GameMode,
+    GeminiScanResult,
+    PlayerProfile,
+    PolLeaderboardEntry,
+    format_battle_age,
+)
+from app.player_cache import PlayerCache
+
+
+def _card_json(
+    cid: int,
+    name: str,
+    elixir: int = 3,
+    evo_level: int = 0,
+    rarity: str = "common",
+    evo_url: str | None = None,
+    hero_url: str | None = None,
+) -> dict:
+    icons = {"medium": f"https://api-assets.clashroyale.com/cards/300/{cid}.png"}
+    if evo_url:
+        icons["evolutionMedium"] = evo_url
+    if hero_url:
+        icons["heroMedium"] = hero_url
+    return {
+        "id": cid,
+        "name": name,
+        "level": 14,
+        "maxLevel": 14,
+        "evolutionLevel": evo_level,
+        "rarity": rarity,
+        "elixirCost": elixir,
+        "iconUrls": icons,
+    }
+
+
+def _sample_deck(prefix: str, start_id: int, battle_time: str = "20261228T214000.000Z") -> DeckInfo:
+    names = ["Knight", "Archers", "Fireball", "Zap", "Giant", "Musketeer", "Cannon", "Skeletons"]
+    cards = parse_cards_array([_card_json(start_id + i, n) for i, n in enumerate(names)])
+    return DeckInfo(
+        id=f"{prefix}-{start_id}",
+        cards=cards,
+        avg_elixir=3.1,
+        win_condition="Giant",
+        source_label="Путь легенд",
+        battle_time=battle_time,
+        battle_age="3м назад",
+    )
+
+
+def test_ocr_json_detected_mode_and_name_hidden():
+    parsed = parse_scan_json(
+        """```json
+        {"opponent_name":"Mohamed Light","clan_name":"","trophies":null,"league_medals":2850,"name_hidden":false,"detected_mode":"league"}
+        ```""",
+        "gemini-2.5-flash-lite",
+    )
+    assert parsed.opponent_name == "Mohamed Light"
+    assert parsed.league_medals == 2850
+    assert parsed.detected_mode == "league"
+    assert GameMode.from_detected_mode(parsed.detected_mode) == GameMode.PATH_OF_LEGEND
+
+    hidden = parse_scan_json(
+        '{"opponent_name":"","clan_name":"","trophies":null,"league_medals":null,"name_hidden":true,"detected_mode":"league"}',
+        "gemini-2.5-flash-lite",
+    )
+    assert hidden.name_hidden is True
+
+
+def test_two_wave_ranking_pol_medals_player_cache_and_battle_age():
+    clans = [
+        ClanCandidate(tag="#TINY", name="Nova", members_count=4, clan_score=88000),
+        ClanCandidate(tag="#LOW", name="Nova", members_count=46, clan_score=45000),
+        ClanCandidate(tag="#TOP", name="Nova", members_count=49, clan_score=82000),
+        ClanCandidate(tag="#SIM", name="Nova Esports", members_count=50, clan_score=90000),
+    ]
+    ranked = rank_clans("Nova", clans, limit=10, min_members=10)
+    assert [c.tag for c in ranked] == ["#TOP", "#LOW", "#SIM"]
+
+    pol_entries = [
+        PolLeaderboardEntry(tag="#OUT", name="Mohamed Light", elo_rating=2980),
+        PolLeaderboardEntry(tag="#HIT", name="Mohamed L1ght", elo_rating=2870, clan_name="Tribe"),
+    ]
+    hit = find_best_pol_leaderboard_match("Mohamed Light", 2850, pol_entries, medal_tolerance=60)
+    assert hit is not None and hit.tag == "#HIT"
+
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        pc = PlayerCache(db_path=tmp.name)
+        pc.upsert(CachedPlayerEntry(tag="#P9", name="Ian77", clan_name="Tribe", trophies=9000, league_medals=2700))
+        cands = pc.find_candidates("Ian77", "", None, 2710)
+        assert len(cands) == 1 and cands[0].tag == "#P9"
+
+    now_sec = 1798494180.0  # 2026-12-28T21:43:00Z
+    assert format_battle_age("20261228T214000.000Z", now_sec=now_sec) == "3м назад"
+
+
+def test_strict_32_war_cards_and_evo_hero():
+    d1 = [
+        _card_json(1, "Knight", evo_level=1, evo_url="https://api-assets.clashroyale.com/evo1.png"),
+        _card_json(2, "Wizard", evo_level=2, hero_url="https://api-assets.clashroyale.com/hero2.png"),
+        *[_card_json(i, f"C{i}") for i in range(3, 9)],
+    ]
+    d_dup = [_card_json(1, "Knight"), *[_card_json(i, f"C{i}") for i in range(20, 27)]]
+    decks = extract_strict_war_decks(
+        [
+            {"type": "riverRacePvP", "battleTime": "20261228T210000.000Z", "team": [{"cards": d1}]},
+            {"type": "riverRacePvP", "battleTime": "20261228T200000.000Z", "team": [{"cards": d_dup}]},
+        ]
+    )
+    assert len(decks) == 1
+    assert decks[0].cards[0].card_form == CardForm.EVOLUTION
+    assert decks[0].cards[1].card_form == CardForm.HERO
+
+
+def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
+    monkeypatch.setenv("SUPERCELL_API_TOKEN", "env-sc-token")
+    monkeypatch.setenv("GEMINI_API_KEY", "env-gm-key")
+    client = TestClient(app)
+
+    img = Image.new("RGB", (900, 1800), color=(15, 25, 45))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    # 1) Hidden name branch -> immediate "Ник скрыт режимом"
+    monkeypatch.setattr(
+        gemini_client,
+        "scan_top_bar",
+        AsyncMock(
+            return_value=GeminiScanResult(
+                opponent_name="",
+                clan_name="",
+                name_hidden=True,
+                detected_mode="league",
+                model_used="gemini-2.5-flash-lite",
+            )
+        ),
+    )
+    r_hid = client.post("/api/scan?room=iosroom", content=png_bytes, headers={"Content-Type": "image/png"})
+    assert r_hid.status_code == 200
+    assert r_hid.json()["status"] == "Ник скрыт режимом"
+    assert r_hid.json()["state"]["is_name_hidden"] is True
+
+    # 2) Normal scan with detected_mode="league" + my_tag -> auto-switches room to PATH_OF_LEGEND
+    monkeypatch.setattr(
+        gemini_client,
+        "scan_top_bar",
+        AsyncMock(
+            return_value=GeminiScanResult(
+                opponent_name="Morten",
+                clan_name="",
+                league_medals=2900,
+                name_hidden=False,
+                detected_mode="league",
+                model_used="gemini-2.5-flash-lite",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        supercell_client,
+        "find_opponent_cascade",
+        AsyncMock(
+            return_value={
+                "status": "found",
+                "match": ClanMemberMatch(
+                    tag="#MORTEN", name="Morten", trophies=2900, clan_name="Без клана (PoL)", clan_tag="", match_score=0.96
+                ),
+                "profile": PlayerProfile(tag="#MORTEN", name="Morten", trophies=9000),
+                "decks": [_sample_deck("e", 100), _sample_deck("e", 200)],
+                "last_battle_time": "20261228T214000.000Z",
+                "search_source": "Лидерборд PoL",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        supercell_client,
+        "fetch_player_with_decks",
+        AsyncMock(
+            return_value=(
+                PlayerProfile(tag="#ME", name="MyAcc", trophies=9000),
+                [_sample_deck("m", 300), _sample_deck("m", 400)],
+            )
+        ),
+    )
+
+    r_ok = client.post(
+        "/api/scan?room=iosroom&my_tag=%23ME",
+        content=png_bytes,
+        headers={"Content-Type": "image/png"},
+    )
+    assert r_ok.status_code == 200
+    data = r_ok.json()
+    assert data["effective_mode"] == "PATH_OF_LEGEND"
+    assert len(data["state"]["enemy_decks"]) == 2
+    assert data["state"]["enemy_search_source"] == "Лидерборд PoL"
+
+    # 3) Fallback MP4 PiP endpoint generates valid H.264 MP4 container ("ftyp")
+    monkeypatch.setattr("app.pip_media.fetch_icon_bytes", AsyncMock(return_value=None))
+    r_mp4 = client.get("/api/room/iosroom/pip.mp4?layout=STRIP_8X1")
+    assert r_mp4.status_code == 200
+    assert r_mp4.headers["content-type"] == "video/mp4"
+    assert b"ftyp" in r_mp4.content[:32]
+
+    # 4) Room UI contains iOS PiP controls and background Shortcuts instructions
+    r_ui = client.get("/room/iosroom")
+    assert r_ui.status_code == 200
+    assert "Запустить PiP / Окно" in r_ui.text
+    assert "captureStream" in r_ui.text
+    assert "webkitEnterFullscreen" in r_ui.text
+
+    store._rooms.pop("iosroom", None)

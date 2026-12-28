@@ -3,13 +3,13 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from .models import ClanCandidate, ClanMemberMatch
+from .models import ClanCandidate, ClanMemberMatch, PolLeaderboardEntry
 
 _WS_RE = re.compile(r"[\s\u200B-\u200D\uFEFF]+")
 
 
 def normalize_for_match(raw: str) -> str:
-    return _WS_RE.sub("", raw.strip().lower())
+    return _WS_RE.sub("", (raw or "").strip().lower())
 
 
 def levenshtein_distance(a: str, b: str) -> int:
@@ -22,7 +22,6 @@ def levenshtein_distance(a: str, b: str) -> int:
 
     prev = list(range(len(b) + 1))
     curr = [0] * (len(b) + 1)
-
     for i, ch_a in enumerate(a, start=1):
         curr[0] = i
         for j, ch_b in enumerate(b, start=1):
@@ -41,7 +40,6 @@ def string_similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
-
     max_len = max(len(na), len(nb))
     dist = levenshtein_distance(na, nb)
     base_sim = 1.0 - (dist / max_len)
@@ -53,10 +51,16 @@ def rank_clans(
     target_clan_name: str,
     raw_clans: list[ClanCandidate],
     limit: int = 10,
+    min_members: int = 1,
 ) -> list[ClanCandidate]:
+    """
+    Two-wave clan ranking: exactMatch -> similarity bucket -> clanScore -> membersCount.
+    For high leagues callers pass min_members=10 to filter out dead/tiny clans.
+    """
+    norm_target = normalize_for_match(target_clan_name)
     scored: list[ClanCandidate] = []
     for clan in raw_clans:
-        if clan.members_count <= 0:
+        if clan.members_count < min_members:
             continue
         name_sim = string_similarity(target_clan_name, clan.name)
         member_factor = min(max(clan.members_count, 0), 50) / 50.0
@@ -64,10 +68,30 @@ def rank_clans(
         scored.append(clan.model_copy(update={"similarity_score": combined}))
 
     scored.sort(
-        key=lambda c: (c.similarity_score, c.members_count, c.clan_score),
+        key=lambda c: (
+            1 if (norm_target and normalize_for_match(c.name) == norm_target) else 0,
+            int(c.similarity_score * 20),
+            c.clan_score,
+            c.members_count,
+            c.similarity_score,
+        ),
         reverse=True,
     )
     return scored[:limit]
+
+
+def is_confident_wave1_match(
+    target_name: str,
+    target_trophies: Optional[int],
+    match: Optional[ClanMemberMatch],
+) -> bool:
+    if match is None:
+        return False
+    if normalize_for_match(target_name) != normalize_for_match(match.name):
+        return False
+    if target_trophies and target_trophies > 0 and match.trophies > 0:
+        return abs(target_trophies - match.trophies) <= 300
+    return True
 
 
 def score_player_match(
@@ -84,14 +108,7 @@ def score_player_match(
 
     name_sim = string_similarity(n_target, n_member)
     len_diff = abs(len(n_target) - len(n_member))
-    if len_diff == 0:
-        length_bonus = 0.12
-    elif len_diff == 1:
-        length_bonus = 0.06
-    elif len_diff == 2:
-        length_bonus = 0.02
-    else:
-        length_bonus = 0.0
+    length_bonus = 0.12 if len_diff == 0 else 0.06 if len_diff == 1 else 0.02 if len_diff == 2 else 0.0
 
     trophy_bonus = 0.0
     if target_trophies is not None and target_trophies > 0:
@@ -129,3 +146,35 @@ def find_best_member_match(
     if best.match_score >= min_acceptable_score and raw_name_sim >= 0.50:
         return best
     return None
+
+
+def find_best_pol_leaderboard_match(
+    target_name: str,
+    target_medals: int,
+    entries: list[PolLeaderboardEntry],
+    medal_tolerance: int = 60,
+) -> Optional[ClanMemberMatch]:
+    if not target_name.strip() or not entries:
+        return None
+    n_target = normalize_for_match(target_name)
+    window: list[ClanMemberMatch] = []
+    for entry in entries:
+        medal_diff = abs(entry.elo_rating - target_medals)
+        if medal_diff > medal_tolerance:
+            continue
+        name_sim = string_similarity(target_name, entry.name)
+        len_diff = abs(len(n_target) - len(normalize_for_match(entry.name)))
+        len_bonus = 0.12 if len_diff == 0 else 0.06 if len_diff == 1 else 0.0
+        medal_bonus = 0.16 if medal_diff <= 15 else 0.11 if medal_diff <= 35 else 0.05
+        score = max(0.0, min(1.25, name_sim * 0.80 + len_bonus + medal_bonus))
+        window.append(
+            ClanMemberMatch(
+                tag=entry.tag,
+                name=entry.name,
+                trophies=entry.elo_rating,
+                clan_name=entry.clan_name or "Без клана (PoL)",
+                clan_tag=entry.clan_tag,
+                match_score=score,
+            )
+        )
+    return find_best_member_match(target_name, target_medals, window, min_acceptable_score=0.64)
