@@ -1,0 +1,318 @@
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from .models import CardInfo, DeckInfo, GameMode, PlayerProfile
+
+WAR_BATTLE_TYPES = {
+    "riverRacePvP",
+    "riverRaceDuel",
+    "riverRaceDuelColosseum",
+    "boatBattle",
+}
+
+LADDER_BATTLE_TYPES = {"PvP", "trail"}
+PATH_OF_LEGEND_TYPES = {"pathOfLegend", "ranked"}
+CHALLENGE_TYPES = {
+    "challenge",
+    "grandChallenge",
+    "classicChallenge",
+    "tournament",
+    "friendly",
+    "draftChallenge",
+    "suddenDeath",
+    "touchdown",
+}
+
+PRIMARY_WIN_CONDITIONS = [
+    "Hog Rider",
+    "Balloon",
+    "Royal Giant",
+    "Goblin Barrel",
+    "Golem",
+    "Lava Hound",
+    "Graveyard",
+    "X-Bow",
+    "Mortar",
+    "Electro Giant",
+    "Goblin Giant",
+    "Giant",
+    "Elixir Golem",
+    "Ram Rider",
+    "Battle Ram",
+    "Royal Hogs",
+    "Wall Breakers",
+    "Goblin Drill",
+    "Three Musketeers",
+    "Sparky",
+    "Miner",
+    "Skeleton Barrel",
+    "Rune Giant",
+    "Suspicious Bush",
+    "P.E.K.K.A",
+    "Mega Knight",
+    "Rocket",
+]
+
+
+def _fallback_elixir_cost(name: str) -> int:
+    low = name.lower()
+    if low in ("mirror", "skeletons", "ice spirit", "fire spirit", "electro spirit", "heal spirit"):
+        return 1
+    if low == "three musketeers":
+        return 9
+    if low == "golem":
+        return 8
+    if low in ("electro giant", "lava hound", "p.e.k.k.a", "mega knight", "royal recruits"):
+        return 7
+    if low in ("elixir collector", "royal giant", "x-bow", "sparky", "giant skeleton", "goblin giant"):
+        return 6
+    return 4
+
+
+def _card_unique_key(card: CardInfo) -> str:
+    return str(card.id) if card.id > 0 else card.name.strip().lower()
+
+
+def parse_cards_array(cards_arr: list[dict[str, Any]]) -> list[CardInfo]:
+    cards: list[CardInfo] = []
+    for idx, c in enumerate(cards_arr):
+        if not isinstance(c, dict):
+            continue
+        icon_urls = c.get("iconUrls") or {}
+        medium_url = str(icon_urls.get("medium") or "").strip()
+        evo_url = str(icon_urls.get("evolutionMedium") or "").strip() or None
+        hero_url = (
+            str(icon_urls.get("heroMedium") or "").strip()
+            or str(icon_urls.get("championMedium") or "").strip()
+            or None
+        )
+        name = str(c.get("name") or "Card")
+        raw_elixir = c.get("elixirCost")
+        elixir = int(raw_elixir) if isinstance(raw_elixir, (int, float)) else _fallback_elixir_cost(name)
+        elixir = max(1, elixir)
+
+        level = int(c.get("level") or 11)
+        max_level = int(c.get("maxLevel") or 14)
+        evo_level = int(c.get("evolutionLevel") or 0)
+        max_evo_level = int(c.get("maxEvolutionLevel") or 0)
+        rarity = str(c.get("rarity") or "")
+        card_id = int(c.get("id") or abs(hash(name)))
+
+        form = CardInfo.resolve_form(
+            evolution_level=evo_level,
+            rarity=rarity,
+            evo_icon_url=evo_url,
+            hero_icon_url=hero_url,
+            slot_index=idx,
+        )
+        effective_icon = CardInfo.resolve_effective_icon(form, medium_url, evo_url, hero_url)
+        normalized_level = level + (14 - max_level) if 1 <= max_level <= 14 else level
+
+        cards.append(
+            CardInfo(
+                id=card_id,
+                name=name,
+                level=level,
+                max_level=max_level,
+                evolution_level=evo_level,
+                max_evolution_level=max_evo_level,
+                rarity=rarity,
+                elixir_cost=elixir,
+                icon_url=medium_url,
+                evo_icon_url=evo_url,
+                hero_icon_url=hero_url,
+                slot_index=idx,
+                card_form=form,
+                effective_icon_url=effective_icon,
+                normalized_level=normalized_level,
+            )
+        )
+    return cards
+
+
+def detect_win_condition(cards: list[CardInfo]) -> str:
+    lower_names = {c.name.lower() for c in cards}
+    found = [wc for wc in PRIMARY_WIN_CONDITIONS if wc.lower() in lower_names]
+    if not found:
+        return "Контроль / Бриджспам"
+    if len(found) == 1:
+        return found[0]
+    return " + ".join(found[:2])
+
+
+def build_deck_info(
+    cards: list[CardInfo],
+    source_label: str,
+    battle_time: Optional[str],
+) -> DeckInfo:
+    sorted_keys = sorted(_card_unique_key(c) for c in cards)
+    deck_id = "|".join(sorted_keys)
+    avg = round(sum(c.elixir_cost for c in cards) / len(cards), 1) if cards else 0.0
+    return DeckInfo(
+        id=deck_id,
+        cards=cards,
+        avg_elixir=avg,
+        win_condition=detect_win_condition(cards),
+        source_label=source_label,
+        battle_time=battle_time,
+    )
+
+
+def parse_player_profile(data: dict[str, Any]) -> PlayerProfile:
+    clan = data.get("clan") if isinstance(data.get("clan"), dict) else None
+    current_deck_arr = data.get("currentDeck")
+    current_deck: Optional[DeckInfo] = None
+    if isinstance(current_deck_arr, list) and len(current_deck_arr) == 8:
+        cards = parse_cards_array(current_deck_arr)
+        if len(cards) == 8:
+            current_deck = build_deck_info(cards, "Текущая колода профиля", None)
+
+    trophies = int(data.get("trophies") or 0)
+    return PlayerProfile(
+        tag=str(data.get("tag") or ""),
+        name=str(data.get("name") or "Unknown"),
+        trophies=trophies,
+        best_trophies=int(data.get("bestTrophies") or trophies),
+        clan_name=(str(clan.get("name")).strip() or None) if clan and clan.get("name") else None,
+        clan_tag=(str(clan.get("tag")).strip() or None) if clan and clan.get("tag") else None,
+        current_deck=current_deck,
+    )
+
+
+def enforce_32_card_rule(ordered_candidates: list[DeckInfo]) -> list[DeckInfo]:
+    """Strict 32-unique-cards rule: at most 4 decks, zero card overlap across decks."""
+    selected: list[DeckInfo] = []
+    used_card_keys: set[str] = set()
+    seen_deck_ids: set[str] = set()
+
+    for deck in ordered_candidates:
+        if len(selected) >= 4:
+            break
+        if len(deck.cards) != 8:
+            continue
+        if deck.id in seen_deck_ids:
+            continue
+        deck_keys = [_card_unique_key(c) for c in deck.cards]
+        if len(set(deck_keys)) != 8:
+            continue
+        if any(k in used_card_keys for k in deck_keys):
+            continue
+
+        seen_deck_ids.add(deck.id)
+        used_card_keys.update(deck_keys)
+        selected.append(deck)
+    return selected
+
+
+def extract_strict_war_decks(battlelog: list[dict[str, Any]]) -> list[DeckInfo]:
+    candidates: list[DeckInfo] = []
+    for battle in battlelog:
+        if not isinstance(battle, dict):
+            continue
+        btype = str(battle.get("type") or "")
+        if btype not in WAR_BATTLE_TYPES:
+            continue
+
+        battle_time = str(battle.get("battleTime") or "").strip() or None
+        team = battle.get("team")
+        if not isinstance(team, list) or not team or not isinstance(team[0], dict):
+            continue
+        player_entry = team[0]
+
+        if btype in ("riverRaceDuel", "riverRaceDuelColosseum"):
+            label = "КВ Дуэль"
+        elif btype == "boatBattle":
+            label = "Атака корабля КВ"
+        else:
+            label = "КВ 1v1"
+
+        rounds = player_entry.get("rounds")
+        if isinstance(rounds, list) and rounds:
+            for r_idx, round_obj in enumerate(rounds):
+                if not isinstance(round_obj, dict):
+                    continue
+                cards_arr = round_obj.get("cards")
+                if not isinstance(cards_arr, list):
+                    continue
+                cards = parse_cards_array(cards_arr)
+                if len(cards) == 8:
+                    candidates.append(build_deck_info(cards, f"{label} (Раунд {r_idx + 1})", battle_time))
+        else:
+            cards_arr = player_entry.get("cards")
+            if isinstance(cards_arr, list):
+                cards = parse_cards_array(cards_arr)
+                if len(cards) == 8:
+                    candidates.append(build_deck_info(cards, label, battle_time))
+
+    return enforce_32_card_rule(candidates)
+
+
+def merge_war_decks_with_cache(
+    fresh_war_decks: list[DeckInfo],
+    cached_war_decks: list[DeckInfo],
+) -> list[DeckInfo]:
+    return enforce_32_card_rule(fresh_war_decks + cached_war_decks)
+
+
+def _extract_mode_decks(
+    battlelog: list[dict[str, Any]],
+    allowed_types: set[str],
+    mode_label: str,
+    fallback_current_deck: Optional[DeckInfo],
+) -> list[DeckInfo]:
+    result: list[DeckInfo] = []
+    seen_ids: set[str] = set()
+    is_challenge = allowed_types is CHALLENGE_TYPES
+
+    for battle in battlelog:
+        if not isinstance(battle, dict):
+            continue
+        btype = str(battle.get("type") or "")
+        matches = (btype in allowed_types) or (is_challenge and "challenge" in btype.lower())
+        if not matches:
+            continue
+
+        battle_time = str(battle.get("battleTime") or "").strip() or None
+        team = battle.get("team")
+        if not isinstance(team, list) or not team or not isinstance(team[0], dict):
+            continue
+        cards_arr = team[0].get("cards")
+        if not isinstance(cards_arr, list):
+            continue
+        cards = parse_cards_array(cards_arr)
+        if len(cards) == 8:
+            deck = build_deck_info(cards, f"{mode_label} ({btype})", battle_time)
+            if deck.id not in seen_ids:
+                seen_ids.add(deck.id)
+                result.append(deck)
+        if len(result) >= 4:
+            break
+
+    if not result and fallback_current_deck is not None:
+        result.append(fallback_current_deck.model_copy(update={"source_label": f"{mode_label} (текущая)"}))
+    return result
+
+
+def parse_decks_for_mode(
+    battlelog: list[dict[str, Any]],
+    mode: GameMode,
+    player_profile: Optional[PlayerProfile] = None,
+) -> list[DeckInfo]:
+    if mode == GameMode.WAR:
+        return extract_strict_war_decks(battlelog)
+    if mode == GameMode.LADDER:
+        return _extract_mode_decks(
+            battlelog,
+            LADDER_BATTLE_TYPES,
+            "Трофейная дорога",
+            player_profile.current_deck if player_profile else None,
+        )
+    if mode == GameMode.PATH_OF_LEGEND:
+        return _extract_mode_decks(
+            battlelog,
+            PATH_OF_LEGEND_TYPES,
+            "Путь легенд",
+            player_profile.current_deck if player_profile else None,
+        )
+    return _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Испытания", None)

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: cr-live-scout-web
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SUPERCELL_BASE_URL
+        value: https://proxy.royaleapi.dev/v1
+      - key: DEFAULT_GAME_MODE
+        value: WAR
+      - key: SUPERCELL_API_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DEFAULT_PLAYER_TAG
+        sync: false
