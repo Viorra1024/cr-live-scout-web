@@ -88,7 +88,13 @@ class RoomRecord:
         return (override or self.supercell_token or os.getenv("SUPERCELL_API_TOKEN", "")).strip()
 
     def effective_gemini_key(self, override: Optional[str] = None) -> str:
-        return (override or self.gemini_api_key or os.getenv("GEMINI_API_KEY", "")).strip()
+        user_key = (override or self.gemini_api_key or "").strip()
+        if user_key:
+            return user_key
+        allow_server = os.getenv("ALLOW_SERVER_GEMINI_KEY", "false").strip().lower() in ("1", "true", "yes", "on")
+        if allow_server:
+            return os.getenv("GEMINI_API_KEY", "").strip()
+        return ""
 
     def effective_base_url(self, override: Optional[str] = None) -> str:
         return (

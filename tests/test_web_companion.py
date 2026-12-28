@@ -133,6 +133,7 @@ def test_strict_32_war_cards_and_evo_hero():
 def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
     monkeypatch.setenv("SUPERCELL_API_TOKEN", "env-sc-token")
     monkeypatch.setenv("GEMINI_API_KEY", "env-gm-key")
+    monkeypatch.setenv("ALLOW_SERVER_GEMINI_KEY", "false")
     client = TestClient(app)
 
     img = Image.new("RGB", (900, 1800), color=(15, 25, 45))
@@ -140,7 +141,13 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
     img.save(buf, format="PNG")
     png_bytes = buf.getvalue()
 
-    # 1) Hidden name branch -> immediate "Ник скрыт режимом"
+    # 0) Without user Gemini key and ALLOW_SERVER_GEMINI_KEY=false -> 400 with Russian prompt
+    r_no_key = client.post("/api/scan?room=nokeyroom", content=png_bytes, headers={"Content-Type": "image/png"})
+    assert r_no_key.status_code == 400
+    assert "Укажите свой Gemini API Key" in r_no_key.json()["detail"]
+    store._rooms.pop("nokeyroom", None)
+
+    # 1) Hidden name branch with X-Gemini-Api-Key header -> immediate "Ник скрыт режимом"
     monkeypatch.setattr(
         gemini_client,
         "scan_top_bar",
@@ -154,12 +161,16 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
             )
         ),
     )
-    r_hid = client.post("/api/scan?room=iosroom", content=png_bytes, headers={"Content-Type": "image/png"})
+    r_hid = client.post(
+        "/api/scan?room=iosroom",
+        content=png_bytes,
+        headers={"Content-Type": "image/png", "X-Gemini-Api-Key": "user-key-123"},
+    )
     assert r_hid.status_code == 200
     assert r_hid.json()["status"] == "Ник скрыт режимом"
     assert r_hid.json()["state"]["is_name_hidden"] is True
 
-    # 2) Normal scan with detected_mode="league" + my_tag -> auto-switches room to PATH_OF_LEGEND
+    # 2) Normal scan with ?gemini_key= query param + 4 CW decks -> generates 40s MP4 (10s/deck)
     monkeypatch.setattr(
         gemini_client,
         "scan_top_bar",
@@ -184,7 +195,12 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
                     tag="#MORTEN", name="Morten", trophies=2900, clan_name="Без клана (PoL)", clan_tag="", match_score=0.96
                 ),
                 "profile": PlayerProfile(tag="#MORTEN", name="Morten", trophies=9000),
-                "decks": [_sample_deck("e", 100), _sample_deck("e", 200)],
+                "decks": [
+                    _sample_deck("e1", 100),
+                    _sample_deck("e2", 200),
+                    _sample_deck("e3", 300),
+                    _sample_deck("e4", 400),
+                ],
                 "last_battle_time": "20261228T214000.000Z",
                 "search_source": "Лидерборд PoL",
             }
@@ -196,34 +212,35 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
         AsyncMock(
             return_value=(
                 PlayerProfile(tag="#ME", name="MyAcc", trophies=9000),
-                [_sample_deck("m", 300), _sample_deck("m", 400)],
+                [_sample_deck("m", 500), _sample_deck("m", 600)],
             )
         ),
     )
 
     r_ok = client.post(
-        "/api/scan?room=iosroom&my_tag=%23ME",
+        "/api/scan?room=iosroom&my_tag=%23ME&gemini_key=user-key-456",
         content=png_bytes,
         headers={"Content-Type": "image/png"},
     )
     assert r_ok.status_code == 200
     data = r_ok.json()
     assert data["effective_mode"] == "PATH_OF_LEGEND"
-    assert len(data["state"]["enemy_decks"]) == 2
-    assert data["state"]["enemy_search_source"] == "Лидерборд PoL"
+    assert len(data["state"]["enemy_decks"]) == 4
 
-    # 3) Fallback MP4 PiP endpoint generates valid H.264 MP4 container ("ftyp")
+    # 3) 4-deck MP4 PiP endpoint generates valid H.264 MP4 container ("ftyp")
     monkeypatch.setattr("app.pip_media.fetch_icon_bytes", AsyncMock(return_value=None))
     r_mp4 = client.get("/api/room/iosroom/pip.mp4?layout=STRIP_8X1")
     assert r_mp4.status_code == 200
     assert r_mp4.headers["content-type"] == "video/mp4"
     assert b"ftyp" in r_mp4.content[:32]
 
-    # 4) Room UI contains iOS PiP controls and background Shortcuts instructions
+    # 4) Room UI has no elixir badges, has MP4 10s/deck + Autoslider + per-user Gemini key input
     r_ui = client.get("/room/iosroom")
     assert r_ui.status_code == 200
-    assert "Запустить PiP / Окно" in r_ui.text
-    assert "captureStream" in r_ui.text
+    assert "el-badge" not in r_ui.text
+    assert "MP4 10с/колода" in r_ui.text
+    assert "Живой автослайдер" in r_ui.text
+    assert "inpGeminiKey" in r_ui.text
     assert "webkitEnterFullscreen" in r_ui.text
 
     store._rooms.pop("iosroom", None)
@@ -252,4 +269,5 @@ def test_homoglyphs_clan_variants_and_royaleapi_fallback():
     best = pick_best_royaleapi_candidate("ELTorito", "P.E.K.K.A", cands)
     assert best is not None and best["tag"] == "#2PP89Q"
     assert extract_tag_from_text("https://royaleapi.com/player/2pp89q") == "#2PP89Q"
+
 

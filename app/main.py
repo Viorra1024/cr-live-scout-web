@@ -195,7 +195,7 @@ async def _extract_image_and_params(request: Request) -> tuple[bytes, dict[str, 
     overrides: dict[str, Optional[str]] = {}
     param_keys = (
         "room", "room_id", "my_tag", "player_tag", "mode",
-        "supercell_token", "gemini_api_key", "supercell_base_url",
+        "supercell_token", "gemini_api_key", "gemini_key", "supercell_base_url",
     )
 
     if "multipart/form-data" in ctype:
@@ -243,6 +243,8 @@ async def scan_screenshot(
     my_tag: Optional[str] = Query(default=None),
     player_tag: Optional[str] = Query(default=None),
     mode: Optional[str] = Query(default=None),
+    gemini_key: Optional[str] = Query(default=None),
+    gemini_api_key: Optional[str] = Query(default=None),
 ) -> dict[str, Any]:
     started = time.perf_counter()
     img_bytes, overrides = await _extract_image_and_params(request)
@@ -258,18 +260,27 @@ async def scan_screenshot(
             rec.player_tag = norm_t
             rec.my_decks = []
 
-    g_key = rec.effective_gemini_key(overrides.get("gemini_api_key"))
+    header_g_key = (request.headers.get("x-gemini-api-key") or "").strip() or None
+    user_g_key = (
+        header_g_key
+        or gemini_key
+        or gemini_api_key
+        or overrides.get("gemini_key")
+        or overrides.get("gemini_api_key")
+    )
+    g_key = rec.effective_gemini_key(user_g_key)
     sc_token = rec.effective_supercell_token(overrides.get("supercell_token"))
     sc_base = rec.effective_base_url(overrides.get("supercell_base_url"))
 
     if not g_key:
-        raise HTTPException(status_code=400, detail="Не задан GEMINI_API_KEY (переменная окружения или настройки комнаты)")
+        raise HTTPException(status_code=400, detail="Укажите свой Gemini API Key в настройках комнаты")
     if not sc_token:
         raise HTTPException(status_code=400, detail="Не задан SUPERCELL_API_TOKEN (переменная окружения или настройки комнаты)")
 
     rec.is_scanning = True
     rec.error_message = None
     rec.is_name_hidden = False
+    rec.is_not_found_in_clans = False
     rec.is_suspected_bot = False
     rec.status_message = "Сканирую скриншот..."
     store.publish(rec)

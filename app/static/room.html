@@ -224,46 +224,39 @@
     }
     .sec-head h2 { margin: 0; font-size: 15.5px; }
     .decks-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      display: flex;
+      flex-direction: column;
       gap: 12px;
     }
     .deck-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 11px;
+      padding: 10px;
     }
     .deck-card.is-used { opacity: 0.52; }
     .deck-card.is-pip-focus { border-color: #60a5fa; box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35); }
-    .deck-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px; }
+    .deck-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 7px; gap: 6px; }
     .deck-title { font-weight: 800; font-size: 13.5px; }
     .deck-sub { font-size: 11.5px; color: var(--muted); }
     .pct-pill { font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #1a253a; }
 
-    .cards-4x2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+    .cards-4x2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
     .c-cell {
       position: relative;
       aspect-ratio: 0.84;
       background: var(--surface2);
       border: 1.5px solid #2b3b54;
-      border-radius: 9px;
+      border-radius: 8px;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 2px;
+      padding: 1px;
       overflow: hidden;
     }
     .c-cell.evo { background: #2e1065; border: 2px solid var(--evo); }
     .c-cell.hero, .c-cell.champ { background: #422006; border: 2px solid var(--hero); }
-    .c-cell img { width: 100%; height: 100%; object-fit: contain; }
-    .el-badge {
-      position: absolute; top: 2px; left: 2px;
-      width: 17px; height: 17px; border-radius: 50%;
-      background: #9333ea; border: 1px solid #e9d5ff;
-      color: #fff; font-size: 9.5px; font-weight: 800;
-      display: grid; place-items: center;
-    }
+    .c-cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .f-badge {
       position: absolute; top: 2px; right: 2px;
       font-size: 8px; font-weight: 900; padding: 1px 4px; border-radius: 4px;
@@ -343,11 +336,11 @@
       <div id="pipErrorBanner" style="display:none;margin-top:8px;padding:8px 11px;border-radius:10px;background:#3b1922;border:1px solid #f87171;color:#fecaca;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;"></div>
 
       <div class="pip-preview-wrap">
-        <canvas id="pipCanvas" width="960" height="180"></canvas>
+        <canvas id="pipCanvas" width="960" height="220"></canvas>
         <div class="quick-row" style="justify-content:space-between;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;" id="pipDeckSwitchRow"></div>
-          <button class="btn" onclick="startMp4FallbackPip()" title="Резервный MP4-поток, если captureStream не поддерживается">
-            🎞 Резервный MP4 PiP
+          <button class="btn" onclick="startMp4FallbackPip()" title="40-секундный MP4 (по 10с на каждую колоду — листайте кнопками -10с/+10с в iOS PiP)">
+            🎞 MP4 10с/колода
           </button>
         </div>
       </div>
@@ -361,11 +354,21 @@
         <div class="opt-row">
           <div>
             <div style="font-weight:700;">Раскладка PiP-окна</div>
-            <div style="font-size:11.5px;color:var(--muted);">Полоска 8×1 (верх экрана) или компактная сетка 4×2</div>
+            <div style="font-size:11.5px;color:var(--muted);">8×1 с нижним отступом (~22%) под плеер iOS или сетка 4×2</div>
           </div>
           <div class="seg">
-            <button id="btnLayoutStrip" class="on" onclick="setPipLayout('STRIP_8X1')">8×1 (960×180)</button>
-            <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (640×320)</button>
+            <button id="btnLayoutStrip" class="on" onclick="setPipLayout('STRIP_8X1')">8×1 (960×220)</button>
+            <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (640×340)</button>
+          </div>
+        </div>
+        <div class="opt-row">
+          <div>
+            <div style="font-weight:700;">4 колоды КВ в PiP</div>
+            <div style="font-size:11.5px;color:var(--muted);">MP4 10с/колода (листать -10с/+10с в iOS) или автослайдер 4.5с</div>
+          </div>
+          <div class="seg">
+            <button id="btnPipMp4" class="on" onclick="setPipPlaybackMode('MP4_10S')">MP4 10с/колода</button>
+            <button id="btnPipAuto" onclick="setPipPlaybackMode('LIVE_AUTOSLIDE')">Живой автослайдер</button>
           </div>
         </div>
         <div class="opt-row">
@@ -385,10 +388,17 @@
       </div>
     </details>
 
-    <!-- Expandable: Room Settings (Tag & Fallback Mode) -->
+    <!-- Expandable: Room Settings (Gemini Key, Tag & Fallback Mode) -->
     <details class="panel">
-      <summary>⚙️ Мой тег и режим (авто-определение активно)</summary>
+      <summary>⚙️ Мой Gemini API Key, тег и режим</summary>
       <div class="panel-body">
+        <div class="field" style="margin-bottom:10px;">
+          <label>Ваш Gemini API Key (хранится в браузере, обязателен для скана)</label>
+          <div style="display:flex;gap:6px;">
+            <input id="inpGeminiKey" type="password" placeholder="AIza..." autocomplete="off" style="flex:1;" oninput="onGeminiKeyInput()" />
+            <button class="btn" type="button" id="btnToggleGeminiKey" onclick="toggleGeminiKeyVisibility()">👁</button>
+          </div>
+        </div>
         <div class="field-grid">
           <div class="field">
             <label>Мой тег игрока (#...)</label>
@@ -421,16 +431,17 @@
     <details class="panel">
       <summary>📱 Настройка iPhone Shortcuts (фоновый Back Tap БЕЗ сворачивания игры)</summary>
       <div class="panel-body">
-        <div style="font-size:12px;color:var(--muted);">URL фонового скана для этой комнаты:</div>
+        <div style="font-size:12px;color:var(--muted);">URL фонового скана для этой комнаты (с вашим <code>gemini_key</code>):</div>
         <div class="code-url" id="shortcutUrlBox"></div>
         <button class="btn primary" onclick="copyShortcutUrl()">📋 Скопировать URL</button>
         <ol style="padding-left:18px;line-height:1.55;margin:10px 0 4px;">
-          <li>Перед игрой один раз откройте эту страницу в Safari и нажмите <b>«Запустить PiP / Окно»</b>, затем смахните Safari вверх — мини-окно «Жду скан» останется поверх Clash Royale.</li>
-          <li>В приложении <b>«Команды» (Shortcuts)</b> создайте команду всего из <b>2 действий</b>:
+          <li>Сначала введите <b>Ваш Gemini API Key</b> в блоке «⚙️ Мой Gemini API Key» выше — он автоматически подставится в URL как <code>?gemini_key=...</code> (или передавайте его заголовком <code>X-Gemini-Api-Key</code> в действии Shortcuts).</li>
+          <li>Перед игрой откройте эту страницу в Safari и нажмите <b>«Запустить PiP / Окно»</b>, затем смахните Safari вверх. В режиме <b>MP4 10с/колода</b> листайте 4 колоды КВ кнопками <b>-10с / +10с</b> прямо в окне PiP.</li>
+          <li>В приложении <b>«Команды» (Shortcuts)</b> создайте команду из <b>2 действий</b>:
             <br/>1) <b>Сделать снимок экрана</b> (Take Screenshot)
-            <br/>2) <b>Получить содержимое URL</b> (Get Contents of URL) → метод <b>POST</b>, URL выше, Тело запроса: <b>Файл (File) → Снимок экрана</b> (или <i>Форма → file → Снимок экрана</i>).
+            <br/>2) <b>Получить содержимое URL</b> (Get Contents of URL) → метод <b>POST</b>, URL выше, Тело запроса: <b>Файл (File) → Снимок экрана</b>.
           </li>
-          <li><b>Важно:</b> <u>НЕ добавляйте</u> шаг «Открыть URL» или «Показать веб-страницу»! Команда должна отработать строго в фоне — открытое PiP-окно обновится само за пару секунд.</li>
+          <li><b>Важно:</b> <u>НЕ добавляйте</u> шаг «Открыть URL» — команда должна работать строго в фоне.</li>
           <li>Привяжите команду на <b>Двойное / Тройное касание сзади</b> (Настройки → Универсальный доступ → Касание → Касание задней панели).</li>
         </ol>
       </div>
@@ -480,9 +491,12 @@
 
     let roomState = null;
     let pipLayout = localStorage.getItem('cr_pip_layout') || 'STRIP_8X1';
+    let pipPlaybackMode = localStorage.getItem('cr_pip_playback') || 'MP4_10S';
+    let userGeminiKey = localStorage.getItem('cr_user_gemini_key') || '';
     let soundEnabled = localStorage.getItem('cr_pip_sound') === '1';
     let lastSeenScanSeq = -1;
     let usingMp4Fallback = false;
+    let autoSlideIndex = 0;
     let canvasStream = null;
     let audioCtx = null;
     let eventSource = null;
@@ -490,16 +504,39 @@
     const iconCache = new Map();
 
     document.getElementById('chkSound').checked = soundEnabled;
+    document.getElementById('inpGeminiKey').value = userGeminiKey;
     applyLayoutButtons();
+    applyPlaybackButtons();
 
-    function scanEndpointUrl() {
+    function onGeminiKeyInput() {
+      userGeminiKey = (document.getElementById('inpGeminiKey').value || '').trim();
+      localStorage.setItem('cr_user_gemini_key', userGeminiKey);
+      refreshShortcutUrl();
+    }
+
+    function toggleGeminiKeyVisibility() {
+      const inp = document.getElementById('inpGeminiKey');
+      const btn = document.getElementById('btnToggleGeminiKey');
+      if (inp.type === 'password') {
+        inp.type = 'text';
+        btn.textContent = '🙈';
+      } else {
+        inp.type = 'password';
+        btn.textContent = '👁';
+      }
+    }
+
+    function scanEndpointUrl(includeKeyInQuery = true) {
       const tag = (roomState?.config?.player_tag || '').trim();
       const q = new URLSearchParams({ room: roomId });
       if (tag) q.set('my_tag', tag);
+      if (includeKeyInQuery) {
+        q.set('gemini_key', userGeminiKey || 'ВАШ_GEMINI_KEY');
+      }
       return location.origin + '/api/scan?' + q.toString();
     }
     function refreshShortcutUrl() {
-      document.getElementById('shortcutUrlBox').textContent = scanEndpointUrl();
+      document.getElementById('shortcutUrlBox').textContent = scanEndpointUrl(true);
     }
     refreshShortcutUrl();
 
@@ -513,8 +550,8 @@
 
     async function copyShortcutUrl() {
       try {
-        await navigator.clipboard.writeText(scanEndpointUrl());
-        toast('Ссылка скопирована');
+        await navigator.clipboard.writeText(scanEndpointUrl(true));
+        toast(userGeminiKey ? 'URL с вашим ключом скопирован' : 'URL скопирован (подставьте gemini_key)');
       } catch {
         toast('Скопируйте ссылку вручную');
       }
@@ -559,11 +596,24 @@
       document.getElementById('btnLayoutStrip').className = isStrip ? 'on' : '';
       document.getElementById('btnLayoutGrid').className = !isStrip ? 'on' : '';
       const targetW = isStrip ? 960 : 640;
-      const targetH = isStrip ? 180 : 320;
+      const targetH = isStrip ? 220 : 340;
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
       }
+    }
+
+    function applyPlaybackButtons() {
+      const isMp4 = pipPlaybackMode === 'MP4_10S';
+      document.getElementById('btnPipMp4').className = isMp4 ? 'on' : '';
+      document.getElementById('btnPipAuto').className = !isMp4 ? 'on' : '';
+    }
+
+    function setPipPlaybackMode(mode) {
+      pipPlaybackMode = mode;
+      localStorage.setItem('cr_pip_playback', mode);
+      applyPlaybackButtons();
+      drawPipCanvas();
     }
 
     function setPipLayout(mode) {
@@ -599,20 +649,20 @@
 
     function drawCardOnCanvas(card, x, y, w, h) {
       const form = (card.card_form || 'NORMAL').toUpperCase();
-      let bg = '#182235', border = '#2d3e58';
+      let bg = '#162032', border = '#2d3e58';
       if (form === 'EVOLUTION') { bg = '#2e1065'; border = '#a855f7'; }
       else if (form === 'HERO' || form === 'CHAMPION') { bg = '#422006'; border = '#facc15'; }
 
-      roundRect(ctx, x, y, w, h, 10);
+      roundRect(ctx, x, y, w, h, 8);
       ctx.fillStyle = bg;
       ctx.fill();
-      ctx.lineWidth = form === 'NORMAL' ? 1.5 : 2.5;
+      ctx.lineWidth = form === 'NORMAL' ? 1.2 : 2.5;
       ctx.strokeStyle = border;
       ctx.stroke();
 
       const img = loadCardImage(card.effective_icon_url || card.icon_url);
       if (img && img.complete && img.naturalWidth > 0) {
-        const pad = 4;
+        const pad = 1;
         const availW = w - pad * 2, availH = h - pad * 2;
         const ratio = Math.min(availW / img.naturalWidth, availH / img.naturalHeight);
         const dw = img.naturalWidth * ratio, dh = img.naturalHeight * ratio;
@@ -624,30 +674,17 @@
         ctx.fillText((card.name || '').slice(0, 8), x + w / 2, y + h / 2 + 4);
       }
 
-      // Elixir drop
-      ctx.beginPath();
-      ctx.arc(x + 13, y + 13, 10, 0, Math.PI * 2);
-      ctx.fillStyle = '#9333ea';
-      ctx.fill();
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = '#e9d5ff';
-      ctx.stroke();
-      ctx.fillStyle = '#fff';
-      ctx.font = 'bold 11px -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(card.elixir_cost), x + 13, y + 17);
-
-      // EVO / HERO badge
+      // EVO / HERO / Champion badge only (no elixir numbers)
       if (form !== 'NORMAL') {
         const lbl = form === 'EVOLUTION' ? 'EVO' : form === 'HERO' ? 'HERO' : '★';
         const bw = lbl.length > 1 ? 34 : 18;
-        roundRect(ctx, x + w - bw - 3, y + 3, bw, 15, 4);
+        roundRect(ctx, x + w - bw - 2, y + 2, bw, 15, 4);
         ctx.fillStyle = form === 'EVOLUTION' ? '#9333ea' : '#eab308';
         ctx.fill();
         ctx.fillStyle = form === 'EVOLUTION' ? '#fff' : '#0f172a';
         ctx.font = '900 9px -apple-system, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(lbl, x + w - 3 - bw / 2, y + 14);
+        ctx.fillText(lbl, x + w - 2 - bw / 2, y + 13);
       }
       ctx.textAlign = 'left';
     }
@@ -664,6 +701,9 @@
 
     function drawPlaceholderBanner(title, subtitle, accentColor) {
       const w = canvas.width, h = canvas.height;
+      const safeBottom = pipLayout === 'STRIP_8X1' ? Math.round(h * 0.22) : 44;
+      const midY = Math.floor((h - safeBottom) / 2);
+
       ctx.fillStyle = '#0f172a';
       roundRect(ctx, 2, 2, w - 4, h - 4, 16);
       ctx.fill();
@@ -676,11 +716,11 @@
       ctx.fillStyle = accentColor || '#60a5fa';
       ctx.font = '800 22px -apple-system, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(title, w / 2, h / 2 - 6);
+      ctx.fillText(title, w / 2, midY - 4);
 
       ctx.fillStyle = '#94a3b8';
       ctx.font = '600 14px -apple-system, sans-serif';
-      ctx.fillText(subtitle, w / 2, h / 2 + 20);
+      ctx.fillText(subtitle, w / 2, midY + 22);
       ctx.textAlign = 'left';
     }
 
@@ -721,7 +761,7 @@
         return;
       }
 
-      // Draw active enemy deck
+      // Draw active enemy deck (autoslider cycles every 4.5s in LIVE_AUTOSLIDE mode)
       ctx.fillStyle = '#0f172a';
       roundRect(ctx, 2, 2, w - 4, h - 4, 16);
       ctx.fill();
@@ -731,21 +771,35 @@
 
       drawLivePulseDot(w);
 
-      const idx = Math.max(0, Math.min(roomState.active_enemy_deck_index || 0, roomState.enemy_decks.length - 1));
+      const deckCount = roomState.enemy_decks.length;
+      const idx = (pipPlaybackMode === 'LIVE_AUTOSLIDE' && deckCount > 1)
+        ? (autoSlideIndex % deckCount)
+        : Math.max(0, Math.min(roomState.active_enemy_deck_index || 0, deckCount - 1));
       const deck = roomState.enemy_decks[idx];
       const enemyName = (roomState.enemy_profile?.name || 'Враг').slice(0, 16);
       const refPct = roomState.per_enemy_ref_win_pct?.[idx];
       const age = deck.battle_age || roomState.enemy_last_battle_age;
       const isUsed = (roomState.enemy_deck_statuses?.[idx] || 'AVAILABLE') === 'USED';
 
-      const parts = [`${idx + 1}/${roomState.enemy_decks.length}`, enemyName, `💧${deck.avg_elixir}`];
+      // Corner page badge "1/4"
+      const badgeTxt = `${idx + 1}/${deckCount}`;
+      roundRect(ctx, 10, 6, 36, 18, 5);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 12px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(badgeTxt, 28, 19);
+      ctx.textAlign = 'left';
+
+      const parts = [enemyName, `💧${deck.avg_elixir}`];
       if (refPct != null) parts.push(`${refPct}%`);
       if (age) parts.push(age);
       if (isUsed) parts.push('✓ СЫГРАНА');
 
       ctx.fillStyle = '#f8fafc';
       ctx.font = '800 14px -apple-system, sans-serif';
-      ctx.fillText(parts.join(' • '), 14, 22);
+      ctx.fillText(parts.join(' • '), 54, 20);
 
       // Right-aligned my war deck win % chips
       const chances = roomState.per_enemy_my_win_chances?.[idx] || [];
@@ -764,22 +818,23 @@
             else if (c.win_chance_percent === worst) col = c.win_chance_percent >= 46 ? '#fb923c' : '#f87171';
           } else if (c.win_chance_percent >= 56) col = '#4ade80';
           ctx.fillStyle = col;
-          ctx.fillText(txt, rx, 22);
+          ctx.fillText(txt, rx, 20);
           rx -= ctx.measureText(txt).width + 12;
         }
         ctx.textAlign = 'left';
       }
 
       const cards = deck.cards.slice(0, 8);
+      const safeBottom = pipLayout === 'STRIP_8X1' ? Math.round(h * 0.22) : 44;
       if (pipLayout === 'STRIP_8X1') {
-        const padX = 12, topY = 32, gap = 7;
+        const padX = 8, topY = 28, gap = 4;
         const cw = Math.floor((w - padX * 2 - gap * 7) / 8);
-        const ch = h - topY - 10;
+        const ch = h - topY - safeBottom;
         cards.forEach((c, i) => drawCardOnCanvas(c, padX + i * (cw + gap), topY, cw, ch));
       } else {
-        const padX = 14, topY = 34, gap = 8;
+        const padX = 10, topY = 30, gap = 5;
         const cw = Math.floor((w - padX * 2 - gap * 3) / 4);
-        const ch = Math.floor((h - topY - 12 - gap) / 2);
+        const ch = Math.floor((h - topY - safeBottom - gap) / 2);
         cards.forEach((c, i) => {
           const r = Math.floor(i / 4), col = i % 4;
           drawCardOnCanvas(c, padX + col * (cw + gap), topY + r * (ch + gap), cw, ch);
@@ -862,13 +917,17 @@
     }
 
     function startPipWindow() {
+      if (pipPlaybackMode === 'MP4_10S') {
+        startMp4FallbackPip();
+        return;
+      }
       clearPipError();
       unlockAudio();
       drawPipCanvas();
       usingMp4Fallback = false;
 
       if (typeof canvas.captureStream !== 'function') {
-        showPipError('captureStream', new Error('canvas.captureStream не поддерживается в этом браузере'));
+        startMp4FallbackPip();
         return;
       }
 
@@ -908,11 +967,19 @@
       }
     }
 
-    // Light redraw every 700ms (toggles subtle pulse dot) so iOS WebKit always has active frames
+    // Light redraw every 700ms so iOS WebKit always receives active frames
     setInterval(() => {
       canvasPulseOn = !canvasPulseOn;
       drawPipCanvas();
     }, 700);
+
+    // Live autoslider: cycles 2..4 Clan War enemy decks every 4.5s in LIVE_AUTOSLIDE mode
+    setInterval(() => {
+      if (pipPlaybackMode === 'LIVE_AUTOSLIDE' && roomState?.enemy_decks?.length > 1) {
+        autoSlideIndex = (autoSlideIndex + 1) % roomState.enemy_decks.length;
+        drawPipCanvas();
+      }
+    }, 4500);
 
     /* ---------- Page Rendering ---------- */
     function esc(s) {
@@ -932,7 +999,6 @@
         <div class="c-cell ${cls}" title="${esc(card.name)}">
           <img src="${esc(primary)}" alt="${esc(card.name)}" loading="lazy"
                data-fb="${esc(fb)}" onerror="if(this.dataset.fb && this.src!==this.dataset.fb)this.src=this.dataset.fb;" />
-          <span class="el-badge">${card.elixir_cost}</span>
           ${lbl ? `<span class="f-badge ${cls}">${lbl}</span>` : ''}
         </div>`;
     }
@@ -1162,6 +1228,9 @@
         pip_layout: pipLayout,
         sound_on_scan: soundEnabled,
       };
+      if (userGeminiKey) {
+        body.gemini_api_key = userGeminiKey;
+      }
       const r = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1213,8 +1282,12 @@
     async function uploadTestScan(file) {
       const fd = new FormData();
       fd.append('file', file);
+      const headers = {};
+      if (userGeminiKey) {
+        headers['X-Gemini-Api-Key'] = userGeminiKey;
+      }
       toast('Отправка скриншота...');
-      const r = await fetch(scanEndpointUrl(), { method: 'POST', body: fd });
+      const r = await fetch(scanEndpointUrl(false), { method: 'POST', headers, body: fd });
       const data = await r.json().catch(() => ({}));
       if (r.ok) {
         if (data.state) applyState(data.state);

@@ -10,6 +10,8 @@ services:
         value: https://proxy.royaleapi.dev/v1
       - key: DEFAULT_GAME_MODE
         value: WAR
+      - key: ALLOW_SERVER_GEMINI_KEY
+        value: "false"
       - key: SUPERCELL_API_TOKEN
         sync: false
       - key: GEMINI_API_KEY
