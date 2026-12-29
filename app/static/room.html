@@ -107,8 +107,8 @@
       margin: 0 auto;
       background: #0b1120;
     }
-    /* Keep video element active in DOM (1x1 transparent) so iOS Safari allows Fullscreen -> PiP */
-    #pipVideo {
+    /* Keep video elements active in DOM (1x1 transparent) so iOS Safari allows Fullscreen -> PiP */
+    #pipVideo, #mp4PipVideo {
       width: 1px;
       height: 1px;
       opacity: 0.01;
@@ -333,18 +333,20 @@
       <div class="pip-hint">
         Смахни вверх — окно останется поверх игры (дальше только фоновые сканы Back Tap)
       </div>
+      <div id="pipStatusBanner" style="display:none;margin-top:8px;padding:8px 11px;border-radius:10px;background:#172554;border:1px solid #3b82f6;color:#bfdbfe;font-size:12px;font-weight:700;"></div>
       <div id="pipErrorBanner" style="display:none;margin-top:8px;padding:8px 11px;border-radius:10px;background:#3b1922;border:1px solid #f87171;color:#fecaca;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;"></div>
 
       <div class="pip-preview-wrap">
         <canvas id="pipCanvas" width="960" height="220"></canvas>
         <div class="quick-row" style="justify-content:space-between;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;" id="pipDeckSwitchRow"></div>
-          <button class="btn" onclick="startMp4FallbackPip()" title="40-секундный MP4 (по 10с на каждую колоду — листайте кнопками -10с/+10с в iOS PiP)">
+          <button id="btnMp4PipQuick" class="btn" style="display:none;" onclick="startMp4FallbackPip()" title="40-секундный MP4 (по 10с на каждую колоду — листайте кнопками -10с/+10с в iOS PiP)">
             🎞 MP4 10с/колода
           </button>
         </div>
       </div>
       <video id="pipVideo" muted playsinline webkit-playsinline autoplay></video>
+      <video id="mp4PipVideo" preload="auto" muted playsinline webkit-playsinline loop></video>
     </section>
 
     <!-- Expandable: Window Appearance & Sound -->
@@ -361,14 +363,14 @@
             <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (640×340)</button>
           </div>
         </div>
-        <div class="opt-row">
+        <div class="opt-row" id="cwPipModeRow" style="display:none;">
           <div>
             <div style="font-weight:700;">4 колоды КВ в PiP</div>
-            <div style="font-size:11.5px;color:var(--muted);">MP4 10с/колода (листать -10с/+10с в iOS) или автослайдер 4.5с</div>
+            <div style="font-size:11.5px;color:var(--muted);">Живой автослайдер 4.5с (единый режим) или MP4 10с/колода (-10с/+10с в iOS)</div>
           </div>
           <div class="seg">
-            <button id="btnPipMp4" class="on" onclick="setPipPlaybackMode('MP4_10S')">MP4 10с/колода</button>
-            <button id="btnPipAuto" onclick="setPipPlaybackMode('LIVE_AUTOSLIDE')">Живой автослайдер</button>
+            <button id="btnPipAuto" class="on" onclick="setPipPlaybackMode('LIVE_AUTOSLIDE')">Живой автослайдер</button>
+            <button id="btnPipMp4" onclick="setPipPlaybackMode('MP4_10S')">MP4 10с/колода</button>
           </div>
         </div>
         <div class="opt-row">
@@ -488,14 +490,17 @@
     const canvas = document.getElementById('pipCanvas');
     const ctx = canvas.getContext('2d');
     const video = document.getElementById('pipVideo');
+    const mp4Video = document.getElementById('mp4PipVideo');
 
     let roomState = null;
     let pipLayout = localStorage.getItem('cr_pip_layout') || 'STRIP_8X1';
-    let pipPlaybackMode = localStorage.getItem('cr_pip_playback') || 'MP4_10S';
+    let pipPlaybackMode = localStorage.getItem('cr_pip_playback') || 'LIVE_AUTOSLIDE';
     let userGeminiKey = localStorage.getItem('cr_user_gemini_key') || '';
     let soundEnabled = localStorage.getItem('cr_pip_sound') === '1';
     let lastSeenScanSeq = -1;
     let usingMp4Fallback = false;
+    let lastPreloadedMp4Url = '';
+    let pendingPipCleanup = null;
     let autoSlideIndex = 0;
     let canvasStream = null;
     let audioCtx = null;
@@ -849,7 +854,25 @@
       return `${name}: ${msg}`;
     }
 
+    function showPipStatus(msg) {
+      const box = document.getElementById('pipStatusBanner');
+      if (box) {
+        box.textContent = msg;
+        box.style.display = 'block';
+      }
+      toast(msg);
+    }
+
+    function clearPipStatus() {
+      const box = document.getElementById('pipStatusBanner');
+      if (box) {
+        box.textContent = '';
+        box.style.display = 'none';
+      }
+    }
+
     function showPipError(stage, err) {
+      clearPipStatus();
       const text = `[${stage}] ${formatErr(err)}`;
       const banner = document.getElementById('pipErrorBanner');
       if (banner) {
@@ -865,6 +888,41 @@
         banner.textContent = '';
         banner.style.display = 'none';
       }
+    }
+
+    function hasMultipleEnemyDecks() {
+      return (roomState?.enemy_decks?.length || 0) >= 2;
+    }
+
+    function shouldShowCwPipControls() {
+      return roomState?.effective_mode === 'WAR' || hasMultipleEnemyDecks();
+    }
+
+    function updateCwPipControlsVisibility() {
+      const show = shouldShowCwPipControls();
+      const row = document.getElementById('cwPipModeRow');
+      const quickBtn = document.getElementById('btnMp4PipQuick');
+      if (row) row.style.display = show ? 'flex' : 'none';
+      if (quickBtn) quickBtn.style.display = (show && hasMultipleEnemyDecks()) ? 'inline-flex' : 'none';
+    }
+
+    function buildMp4Url() {
+      const ver = roomState?.version || 0;
+      return `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${ver}`;
+    }
+
+    function preloadMp4Video(forceReload = false) {
+      if (!mp4Video || !hasMultipleEnemyDecks()) return;
+      const url = buildMp4Url();
+      if (!forceReload && lastPreloadedMp4Url === url) return;
+      lastPreloadedMp4Url = url;
+      mp4Video.muted = true;
+      mp4Video.playsInline = true;
+      mp4Video.loop = true;
+      mp4Video.src = url;
+      try {
+        mp4Video.load();
+      } catch {}
     }
 
     /* ---------- Pre-initialize Canvas -> Video MediaStream on page load ---------- */
@@ -887,47 +945,155 @@
       }
     }
 
-    /* ---------- Synchronous iOS Safari & Desktop PiP Launchers (NO async/await before PiP) ---------- */
-    function enterPipOrFullscreenSync(stageLabel) {
-      try {
-        if (typeof video.webkitSetPresentationMode === 'function' &&
-            (!video.webkitSupportsPresentationMode || video.webkitSupportsPresentationMode('picture-in-picture'))) {
-          video.webkitSetPresentationMode('picture-in-picture');
-          toast('PiP-окно запущено');
-          return;
-        }
-        if (typeof video.webkitEnterFullscreen === 'function') {
-          video.webkitEnterFullscreen();
-          toast('Смахните вверх — окно останется поверх игры');
-          return;
-        }
-        if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
-          const pipPromise = video.requestPictureInPicture();
-          if (pipPromise && typeof pipPromise.then === 'function') {
-            pipPromise
-              .then(() => toast('PiP-окно запущено'))
-              .catch((e) => showPipError(stageLabel + '.requestPiP', e));
-          }
-          return;
-        }
-        showPipError(stageLabel, new Error('Браузер не поддерживает webkitSetPresentationMode / webkitEnterFullscreen / requestPictureInPicture'));
-      } catch (err) {
-        showPipError(stageLabel, err);
+    /* ---------- ReadyState-Safe iOS Safari & Desktop PiP Launchers ---------- */
+    function cancelPendingPipWait() {
+      if (typeof pendingPipCleanup === 'function') {
+        pendingPipCleanup();
+        pendingPipCleanup = null;
       }
     }
 
-    function startPipWindow() {
-      if (pipPlaybackMode === 'MP4_10S') {
-        startMp4FallbackPip();
+    function tryEnterPipNow(targetVideo, stageLabel, fallbackFn) {
+      try {
+        const supportsWebkitPip =
+          typeof targetVideo.webkitSetPresentationMode === 'function' &&
+          (!targetVideo.webkitSupportsPresentationMode ||
+            targetVideo.webkitSupportsPresentationMode('picture-in-picture'));
+
+        if (supportsWebkitPip) {
+          try {
+            targetVideo.webkitSetPresentationMode('picture-in-picture');
+            clearPipStatus();
+            clearPipError();
+            toast('PiP-окно запущено');
+            return;
+          } catch (pipErr) {
+            // Fallback to webkitEnterFullscreen if direct PiP throws InvalidStateError
+            if (typeof targetVideo.webkitEnterFullscreen === 'function') {
+              targetVideo.webkitEnterFullscreen();
+              clearPipStatus();
+              clearPipError();
+              toast('Смахните вверх — окно останется поверх игры');
+              return;
+            }
+            throw pipErr;
+          }
+        }
+        if (typeof targetVideo.webkitEnterFullscreen === 'function') {
+          targetVideo.webkitEnterFullscreen();
+          clearPipStatus();
+          clearPipError();
+          toast('Смахните вверх — окно останется поверх игры');
+          return;
+        }
+        if (document.pictureInPictureEnabled && typeof targetVideo.requestPictureInPicture === 'function') {
+          const pipPromise = targetVideo.requestPictureInPicture();
+          if (pipPromise && typeof pipPromise.then === 'function') {
+            pipPromise
+              .then(() => {
+                clearPipStatus();
+                clearPipError();
+                toast('PiP-окно запущено');
+              })
+              .catch((e) => {
+                if (fallbackFn) fallbackFn();
+                else showPipError(stageLabel + '.requestPiP', e);
+              });
+          }
+          return;
+        }
+        if (fallbackFn) {
+          fallbackFn();
+          return;
+        }
+        showPipError(stageLabel, new Error('Браузер не поддерживает PiP / Fullscreen'));
+      } catch (err) {
+        if (fallbackFn) {
+          fallbackFn();
+        } else {
+          showPipError(stageLabel, err);
+        }
+      }
+    }
+
+    function enterPipWhenReady(targetVideo, stageLabel, fallbackFn) {
+      cancelPendingPipWait();
+
+      if (targetVideo.readyState >= 2) {
+        tryEnterPipNow(targetVideo, stageLabel, fallbackFn);
         return;
       }
+
+      // Video is not ready yet: show status instead of triggering InvalidStateError
+      showPipStatus('⏳ Подготовка видео...');
+
+      let settled = false;
+      const cleanup = () => {
+        targetVideo.removeEventListener('canplay', onReady);
+        targetVideo.removeEventListener('loadedmetadata', onMetadata);
+        targetVideo.removeEventListener('error', onErr);
+        clearTimeout(timer);
+      };
+      const onReady = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        pendingPipCleanup = null;
+        tryEnterPipNow(targetVideo, stageLabel, fallbackFn);
+      };
+      const onMetadata = () => {
+        if (settled) return;
+        if (targetVideo.readyState >= 2) {
+          onReady();
+        }
+      };
+      const onErr = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        pendingPipCleanup = null;
+        if (fallbackFn) {
+          fallbackFn();
+        } else {
+          showPipError(stageLabel, new Error('Не удалось загрузить видео-поток'));
+        }
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        pendingPipCleanup = null;
+        if (targetVideo.readyState >= 1) {
+          tryEnterPipNow(targetVideo, stageLabel, fallbackFn);
+        } else if (fallbackFn) {
+          fallbackFn();
+        } else {
+          showPipStatus('⏳ Видео ещё загружается — нажмите ещё раз через секунду');
+        }
+      }, 6000);
+
+      pendingPipCleanup = () => {
+        settled = true;
+        cleanup();
+      };
+
+      targetVideo.addEventListener('canplay', onReady, { once: true });
+      targetVideo.addEventListener('loadedmetadata', onMetadata, { once: true });
+      targetVideo.addEventListener('error', onErr, { once: true });
+    }
+
+    function startLiveCanvasPip() {
       clearPipError();
       unlockAudio();
       drawPipCanvas();
       usingMp4Fallback = false;
 
       if (typeof canvas.captureStream !== 'function') {
-        startMp4FallbackPip();
+        if (hasMultipleEnemyDecks()) {
+          startMp4FallbackPip();
+        } else {
+          showPipError('PiP', new Error('canvas.captureStream не поддерживается в этом браузере'));
+        }
         return;
       }
 
@@ -938,32 +1104,63 @@
           video.srcObject = canvasStream;
         }
         video.muted = true;
+        video.playsInline = true;
         const playPromise = video.play();
         if (playPromise && typeof playPromise.catch === 'function') {
           playPromise.catch((e) => showPipError('video.play', e));
         }
-        enterPipOrFullscreenSync('PiP');
+        enterPipWhenReady(video, 'PiP', null);
       } catch (err) {
-        showPipError('startPipWindow', err);
+        showPipError('startLiveCanvasPip', err);
       }
+    }
+
+    function startPipWindow() {
+      // Unified default mode: always use live canvas/captureStream unless CW has 2+ decks AND user explicitly chose MP4_10S
+      if (shouldShowCwPipControls() && hasMultipleEnemyDecks() && pipPlaybackMode === 'MP4_10S') {
+        startMp4FallbackPip();
+        return;
+      }
+      startLiveCanvasPip();
     }
 
     function startMp4FallbackPip() {
       clearPipError();
       unlockAudio();
+
+      // If still waiting for scan or fewer than 2 decks -> seamlessly use live captureStream instead of failing
+      if (!hasMultipleEnemyDecks()) {
+        startLiveCanvasPip();
+        return;
+      }
+
       usingMp4Fallback = true;
+      const fallbackToLive = () => {
+        usingMp4Fallback = false;
+        showPipStatus('Переключаюсь на живой поток...');
+        startLiveCanvasPip();
+      };
+
       try {
-        video.srcObject = null;
-        video.loop = true;
-        video.muted = true;
-        video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${Date.now()}`;
-        const playPromise = video.play();
-        if (playPromise && typeof playPromise.catch === 'function') {
-          playPromise.catch((e) => showPipError('mp4.play', e));
+        preloadMp4Video(false);
+        mp4Video.muted = true;
+        mp4Video.playsInline = true;
+        mp4Video.loop = true;
+
+        if (mp4Video.readyState < 2) {
+          showPipStatus('⏳ Подготовка видео...');
         }
-        enterPipOrFullscreenSync('mp4PiP');
+
+        const playPromise = mp4Video.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            // If MP4 playback itself fails on this iOS build, fall back cleanly to captureStream
+            if (mp4Video.error) fallbackToLive();
+          });
+        }
+        enterPipWhenReady(mp4Video, 'mp4PiP', fallbackToLive);
       } catch (err) {
-        showPipError('startMp4FallbackPip', err);
+        fallbackToLive();
       }
     }
 
@@ -1155,12 +1352,16 @@
       renderDecksGrid('enemyDecksBox', st.enemy_decks, st.enemy_deck_statuses, 'enemy');
       renderDecksGrid('myDecksBox', st.my_decks, st.my_deck_statuses, 'my');
 
+      updateCwPipControlsVisibility();
+      preloadMp4Video(false);
       drawPipCanvas();
       if (isNewScan) {
         playSoftChime();
-        if (usingMp4Fallback && !video.paused) {
-          video.src = `/api/room/${encodeURIComponent(roomId)}/pip.mp4?layout=${encodeURIComponent(pipLayout)}&v=${st.version}`;
-          video.play().catch(() => {});
+        if (hasMultipleEnemyDecks()) {
+          preloadMp4Video(true);
+          if (usingMp4Fallback && mp4Video && !mp4Video.paused) {
+            mp4Video.play().catch(() => {});
+          }
         }
       }
     }

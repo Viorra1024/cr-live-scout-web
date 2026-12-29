@@ -70,21 +70,83 @@ async def icon_proxy(url: str = Query(...)) -> Response:
     )
 
 
-@app.get("/api/room/{room_id}/pip.mp4")
+def _parse_byte_range(range_header: str, total_size: int) -> Optional[tuple[int, int]]:
+    """Parses a single HTTP Range header (e.g. 'bytes=0-1', 'bytes=100-', 'bytes=-500')."""
+    if not range_header or not range_header.lower().startswith("bytes="):
+        return None
+    spec = range_header.split("=", 1)[1].split(",", 1)[0].strip()
+    if "-" not in spec:
+        return None
+    start_str, end_str = spec.split("-", 1)
+    try:
+        if start_str == "":
+            suffix = int(end_str)
+            if suffix <= 0:
+                return None
+            start = max(0, total_size - suffix)
+            end = total_size - 1
+        else:
+            start = int(start_str)
+            end = int(end_str) if end_str != "" else total_size - 1
+    except ValueError:
+        return None
+    if start < 0 or start >= total_size or end < start:
+        return None
+    end = min(end, total_size - 1)
+    return start, end
+
+
+@app.api_route("/api/room/{room_id}/pip.mp4", methods=["GET", "HEAD"])
 async def room_pip_mp4(
     room_id: str,
+    request: Request,
     layout: Optional[PipLayoutMode] = Query(default=None),
 ) -> Response:
-    """Fallback short looped H.264 MP4 rendered via Pillow + FFmpeg if canvas.captureStream fails on iOS."""
+    """H.264 MP4 (yuv420p, +faststart) with full HTTP Range (206) support required by iOS Safari."""
     room = store.get_or_create(room_id)
     mp4_bytes = await build_room_pip_mp4(room.to_public(), layout_override=layout)
+    total = len(mp4_bytes)
+    base_headers = {
+        "Cache-Control": "no-store",
+        "Accept-Ranges": "bytes",
+        "Content-Type": "video/mp4",
+    }
+
+    if request.method == "HEAD":
+        return Response(
+            content=b"",
+            status_code=200,
+            media_type="video/mp4",
+            headers={**base_headers, "Content-Length": str(total)},
+        )
+
+    range_header = request.headers.get("range")
+    if range_header:
+        parsed = _parse_byte_range(range_header, total)
+        if parsed is None:
+            return Response(
+                content=b"",
+                status_code=416,
+                headers={**base_headers, "Content-Range": f"bytes */{total}"},
+            )
+        start, end = parsed
+        chunk = mp4_bytes[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type="video/mp4",
+            headers={
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+
     return Response(
         content=mp4_bytes,
+        status_code=200,
         media_type="video/mp4",
-        headers={
-            "Cache-Control": "no-store",
-            "Accept-Ranges": "bytes",
-        },
+        headers={**base_headers, "Content-Length": str(total)},
     )
 
 

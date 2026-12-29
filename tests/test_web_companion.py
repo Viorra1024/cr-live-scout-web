@@ -227,14 +227,28 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
     assert data["effective_mode"] == "PATH_OF_LEGEND"
     assert len(data["state"]["enemy_decks"]) == 4
 
-    # 3) 4-deck MP4 PiP endpoint generates valid H.264 MP4 container ("ftyp")
+    # 3) 4-deck MP4 PiP endpoint generates valid H.264 MP4 container ("ftyp") with Range (206) & HEAD support
     monkeypatch.setattr("app.pip_media.fetch_icon_bytes", AsyncMock(return_value=None))
     r_mp4 = client.get("/api/room/iosroom/pip.mp4?layout=STRIP_8X1")
     assert r_mp4.status_code == 200
     assert r_mp4.headers["content-type"] == "video/mp4"
+    assert r_mp4.headers["accept-ranges"] == "bytes"
     assert b"ftyp" in r_mp4.content[:32]
+    total_len = len(r_mp4.content)
 
-    # 4) Room UI has no elixir badges, has MP4 10s/deck + Autoslider + per-user Gemini key input
+    r_head = client.head("/api/room/iosroom/pip.mp4?layout=STRIP_8X1")
+    assert r_head.status_code == 200
+    assert r_head.headers["accept-ranges"] == "bytes"
+    assert int(r_head.headers["content-length"]) == total_len
+
+    r_range = client.get("/api/room/iosroom/pip.mp4?layout=STRIP_8X1", headers={"Range": "bytes=0-1"})
+    assert r_range.status_code == 206
+    assert r_range.headers["content-type"] == "video/mp4"
+    assert r_range.headers["accept-ranges"] == "bytes"
+    assert r_range.headers["content-range"] == f"bytes 0-1/{total_len}"
+    assert len(r_range.content) == 2
+
+    # 4) Room UI has no elixir badges, readyState-safe PiP, preloaded MP4, conditional CW controls, per-user Gemini key
     r_ui = client.get("/room/iosroom")
     assert r_ui.status_code == 200
     assert "el-badge" not in r_ui.text
@@ -242,6 +256,13 @@ def test_scan_auto_mode_name_hidden_room_ui_and_pip_mp4(monkeypatch):
     assert "Живой автослайдер" in r_ui.text
     assert "inpGeminiKey" in r_ui.text
     assert "webkitEnterFullscreen" in r_ui.text
+    assert "readyState >= 2" in r_ui.text
+    assert "canplay" in r_ui.text
+    assert "loadedmetadata" in r_ui.text
+    assert "Подготовка видео..." in r_ui.text
+    assert 'preload="auto"' in r_ui.text
+    assert 'id="cwPipModeRow"' in r_ui.text
+    assert 'id="btnMp4PipQuick"' in r_ui.text
 
     store._rooms.pop("iosroom", None)
 

@@ -252,6 +252,8 @@ def _encode_slides_mp4_sync(frames: list[Image.Image], seconds_per_frame: int) -
             "-r", "2",
             "-g", "20",
             "-c:v", "libx264",
+            "-profile:v", "baseline",
+            "-level", "3.1",
             "-preset", "ultrafast",
             "-tune", "stillimage",
             "-pix_fmt", "yuv420p",
