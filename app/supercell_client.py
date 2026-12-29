@@ -11,6 +11,8 @@ import httpx
 
 from .deck_parser import extract_latest_battle_time, parse_decks_for_mode, parse_player_profile
 from .fuzzy_matcher import (
+    best_nickname_similarity,
+    build_clan_prefix_fallback_variants,
     build_clan_search_variants,
     detect_script_tag,
     find_best_member_match,
@@ -21,6 +23,7 @@ from .fuzzy_matcher import (
     rank_clans,
     score_player_match,
     string_similarity,
+    strip_edge_punctuation,
 )
 from .models import (
     CachedPlayerEntry,
@@ -37,8 +40,10 @@ from .player_cache import PlayerCache
 DEFAULT_SUPERCELL_BASE_URL = "https://proxy.royaleapi.dev/v1"
 API_DEDUP_TTL_SEC = 60.0
 POL_LEADERBOARD_TTL_SEC = 7 * 60.0
+POL_STAGE_TIMEOUT_SEC = 4.5
 POL_MEDAL_TOLERANCE = 60
 WAVE2_BATCH_SIZE = 8
+FAST_HTTP_TIMEOUT = httpx.Timeout(connect=4.0, read=5.0, write=5.0, pool=5.0)
 
 _TAG_URL_RE = re.compile(r"/player/([0289PYLQGRJCUV]{3,12})", re.IGNORECASE)
 _TAG_HASH_RE = re.compile(r"#([0289PYLQGRJCUV]{3,12})", re.IGNORECASE)
@@ -113,7 +118,7 @@ def pick_best_royaleapi_candidate(
     best_score = -1.0
     best_clan_sim = 0.0
     for c in candidates:
-        n_sim = string_similarity(opponent_name, c["name"]) if c["name"] else 0.7
+        n_sim = best_nickname_similarity(opponent_name, c["name"]) if c["name"] else 0.7
         c_sim = string_similarity(clan_name, c["clan_name"]) if (clan_name and c["clan_name"]) else 0.0
         score = (n_sim * 0.55 + c_sim * 0.45) if clan_name else n_sim
         if score > best_score:
@@ -125,6 +130,47 @@ def pick_best_royaleapi_candidate(
     if clan_name:
         return best_item if (best_clan_sim >= 0.65 and best_score >= 0.72) else None
     return best_item if best_score >= 0.85 else None
+
+
+_HTTP_CODE_RE = re.compile(r"HTTP\s+(\d{3})")
+
+
+def format_clan_api_error(exc: Exception) -> str:
+    msg = str(exc) or ""
+    m = _HTTP_CODE_RE.search(msg)
+    if m:
+        code = m.group(1)
+        hint = " (проверьте IP/прокси)" if code == "403" else " (лимит запросов)" if code == "429" else ""
+        return f"Ошибка API: HTTP {code}{hint}"
+    if isinstance(exc, (httpx.TimeoutException, asyncio.TimeoutError)):
+        return "Таймаут кланов"
+    low = msg.lower()
+    if "ssl" in low or "certificate" in low:
+        return "Ошибка SSL при запросе кланов"
+    if isinstance(exc, httpx.ConnectError) or "name or service not known" in low or "nodename" in low:
+        return "Ошибка DNS/сети при запросе кланов"
+    return f"Ошибка API кланов: {msg[:70] or type(exc).__name__}"
+
+
+def format_stage_timings(
+    ocr_ms: Optional[int] = None,
+    clans_ms: Optional[int] = None,
+    pol_ms: Optional[int] = None,
+    royaleapi_ms: Optional[int] = None,
+) -> str:
+    def _fmt(ms: int) -> str:
+        return f"{ms / 1000.0:.1f}с"
+
+    parts: list[str] = []
+    if ocr_ms is not None:
+        parts.append(f"OCR {_fmt(ocr_ms)}")
+    if clans_ms is not None:
+        parts.append(f"Кланы {_fmt(clans_ms)}")
+    if pol_ms is not None:
+        parts.append(f"PoL {_fmt(pol_ms)}")
+    if royaleapi_ms is not None:
+        parts.append(f"RoyaleAPI {_fmt(royaleapi_ms)}")
+    return " • ".join(parts)
 
 
 def parse_pol_leaderboard_json(data: dict[str, Any]) -> list[PolLeaderboardEntry]:
@@ -328,6 +374,26 @@ class SupercellClient:
         except Exception:
             return [], True
 
+    async def _get_or_fetch_pol_leaderboard_non_blocking(
+        self, base_url: str, token: str
+    ) -> list[PolLeaderboardEntry]:
+        """Never blocks the current scan longer than 4.5s for Path of Legends leaderboard refresh."""
+        now = time.time()
+        if self._pol_snapshot and (now - self._pol_snapshot[1]) <= POL_LEADERBOARD_TTL_SEC:
+            return self._pol_snapshot[0]
+
+        async def _bg_refresh() -> list[PolLeaderboardEntry]:
+            async with httpx.AsyncClient(timeout=FAST_HTTP_TIMEOUT) as pol_client:
+                return await self._get_or_fetch_pol_leaderboard(pol_client, base_url, token)
+
+        task = asyncio.create_task(_bg_refresh())
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=POL_STAGE_TIMEOUT_SEC)
+        except asyncio.TimeoutError:
+            return self._pol_snapshot[0] if self._pol_snapshot else []
+        except Exception:
+            return self._pol_snapshot[0] if self._pol_snapshot else []
+
     async def _get_or_fetch_pol_leaderboard(
         self, client: httpx.AsyncClient, base_url: str, token: str
     ) -> list[PolLeaderboardEntry]:
@@ -393,6 +459,7 @@ class SupercellClient:
         token: str,
         scan: GeminiScanResult,
         mode: GameMode,
+        ocr_duration_ms: Optional[int] = None,
     ) -> dict[str, Any]:
         if scan.name_hidden:
             return {"status": "name_hidden", "reason": "Ник скрыт режимом"}
@@ -410,7 +477,10 @@ class SupercellClient:
             if clan_name
             else detect_script_tag(raw_name, opponent_name)
         )
-        rapi_url = build_royaleapi_search_url(opponent_name)
+        clean_search_base = strip_edge_punctuation(opponent_name)
+        if len(clean_search_base) < 2:
+            clean_search_base = opponent_name
+        rapi_url = build_royaleapi_search_url(clean_search_base)
         trophies = scan.trophies
         medals = scan.league_medals
 
@@ -429,13 +499,13 @@ class SupercellClient:
         if cached_res and (now - cached_res[1]) <= API_DEDUP_TTL_SEC:
             return cached_res[0]
 
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with httpx.AsyncClient(timeout=FAST_HTTP_TIMEOUT) as client:
             cached_candidates = self.player_cache.find_candidates(opponent_name, clan_name, trophies, medals)
             exact_cached = next(
                 (
                     c
                     for c in cached_candidates
-                    if normalize_for_match(c.name) == normalize_for_match(opponent_name)
+                    if best_nickname_similarity(opponent_name, c.name) >= 0.99
                     and (not clan_name or not c.clan_name or string_similarity(clan_name, c.clan_name) >= 0.72)
                 ),
                 None,
@@ -457,6 +527,8 @@ class SupercellClient:
                     medals,
                     "Кэш игроков",
                 )
+                res["clans_checked"] = 0
+                res["timings"] = format_stage_timings(ocr_ms=ocr_duration_ms)
                 self._dedup_cache[dedup_key] = (res, time.time())
                 return res
 
@@ -470,26 +542,37 @@ class SupercellClient:
             )
             min_members = 10 if high_league else 1
 
-            # Tier 1: Two-Wave Clan Bridge + dot-variants (original first)
+            clan_api_error: Optional[str] = None
+            clan_zero_api_results = False
+            clans_ms: Optional[int] = None
+            pol_ms: Optional[int] = None
+            royaleapi_ms: Optional[int] = None
+
+            # Tier 1: Two-Wave Clan Bridge + dot/prefix fallback variants (NEVER swallow API errors)
             if clan_name:
+                clans_t0 = time.perf_counter()
                 all_clan_members: list[ClanMemberMatch] = []
-                for v_idx, query_clan in enumerate(build_clan_search_variants(clan_name)):
+                any_api_success = False
+                any_raw_clan_found = False
+
+                async def _run_clan_query(query_clan: str, is_primary: bool, allow_wave2: bool) -> None:
+                    nonlocal matched, source, clan_api_error, any_api_success, any_raw_clan_found
                     if matched is not None:
-                        break
-                    is_primary = v_idx == 0
+                        return
                     try:
                         w1_raw = await self._search_clans(client, base_url, clean_token, query_clan, limit=20)
-                    except Exception:
-                        w1_raw = []
+                    except Exception as exc:
+                        clan_api_error = format_clan_api_error(exc)
+                        return
+
+                    any_api_success = True
+                    if w1_raw:
+                        any_raw_clan_found = True
+
                     w1_clans = [
                         c for c in rank_clans(query_clan, w1_raw, limit=10, min_members=min_members)
                         if c.tag not in checked_clan_tags
                     ]
-                    if not w1_clans and min_members > 1:
-                        w1_clans = [
-                            c for c in rank_clans(query_clan, w1_raw, limit=10, min_members=1)
-                            if c.tag not in checked_clan_tags
-                        ]
                     for c in w1_clans:
                         checked_clan_tags.add(c.tag)
 
@@ -505,13 +588,15 @@ class SupercellClient:
                     if is_confident_wave1_match(opponent_name, trophies, w1_best):
                         matched = w1_best
                         source = f"Клан (Волна 1, {len(checked_clan_tags)} кл.)"
-                        break
+                        return
 
-                    if is_primary or len(checked_clan_tags) < 20:
+                    if allow_wave2 and len(w1_raw) >= 10:
                         try:
                             w2_raw = await self._search_clans(client, base_url, clean_token, query_clan, limit=50)
-                        except Exception:
-                            w2_raw = []
+                        except Exception as exc:
+                            if clan_api_error is None:
+                                clan_api_error = format_clan_api_error(exc)
+                            return
                         ranked50 = rank_clans(query_clan, w2_raw, limit=35, min_members=min_members)
                         w2_clans = [c for c in ranked50 if c.tag not in checked_clan_tags][
                             : (25 if is_primary else 10)
@@ -536,21 +621,46 @@ class SupercellClient:
                                 source = f"Клан (Волна 2, {len(checked_clan_tags)} кл.)"
                                 break
 
+                for v_idx, query_clan in enumerate(build_clan_search_variants(clan_name)):
+                    if matched is not None:
+                        break
+                    await _run_clan_query(
+                        query_clan=query_clan,
+                        is_primary=(v_idx == 0),
+                        allow_wave2=(v_idx == 0 or len(checked_clan_tags) < 20),
+                    )
+                    if clan_api_error is not None and not any_api_success:
+                        break
+
+                if matched is None and any_api_success and not any_raw_clan_found:
+                    for prefix_q in build_clan_prefix_fallback_variants(clan_name):
+                        if matched is not None:
+                            break
+                        await _run_clan_query(query_clan=prefix_q, is_primary=False, allow_wave2=False)
+                        if checked_clan_tags:
+                            break
+
                 if matched is None and all_clan_members:
                     combined = find_best_member_match(opponent_name, trophies, all_clan_members)
                     if combined is not None:
                         matched = combined
                         source = f"Клан ({len(checked_clan_tags)} кл.)"
 
-            # Tier 2: Path of Legends leaderboard (medals ±60)
+                if any_api_success and not any_raw_clan_found:
+                    clan_zero_api_results = True
+                clans_ms = int((time.perf_counter() - clans_t0) * 1000)
+
+            # Tier 2: Path of Legends leaderboard (medals ±60, non-blocking max 4.5s)
             if matched is None and medals is not None and medals > 0:
-                pol_entries = await self._get_or_fetch_pol_leaderboard(client, base_url, clean_token)
+                pol_t0 = time.perf_counter()
+                pol_entries = await self._get_or_fetch_pol_leaderboard_non_blocking(base_url, clean_token)
                 pol_match = find_best_pol_leaderboard_match(
                     opponent_name, medals, pol_entries, medal_tolerance=POL_MEDAL_TOLERANCE
                 )
                 if pol_match is not None:
                     matched = pol_match
                     source = "Лидерборд PoL"
+                pol_ms = int((time.perf_counter() - pol_t0) * 1000)
 
             # Tier 3: Local SQLite player cache fuzzy fallback
             if matched is None and cached_candidates:
@@ -561,14 +671,16 @@ class SupercellClient:
                     trophies=top_c.trophies,
                     clan_name=top_c.clan_name or "Локальный кэш",
                     clan_tag=top_c.clan_tag,
-                    match_score=string_similarity(opponent_name, top_c.name),
+                    match_score=best_nickname_similarity(opponent_name, top_c.name),
                 )
                 source = "Кэш игроков"
 
-            # Tier 4: Direct name search on RoyaleAPI (no Cloudflare bypass)
+            # Tier 4: Direct name search on RoyaleAPI using clean punctuation-stripped base
             royaleapi_blocked = False
             if matched is None:
-                rapi_cands, royaleapi_blocked = await self._search_royaleapi_by_name(client, opponent_name)
+                rapi_t0 = time.perf_counter()
+                rapi_cands, royaleapi_blocked = await self._search_royaleapi_by_name(client, clean_search_base)
+                royaleapi_ms = int((time.perf_counter() - rapi_t0) * 1000)
                 if not royaleapi_blocked and rapi_cands:
                     best_rapi = pick_best_royaleapi_candidate(opponent_name, clan_name, rapi_cands)
                     if best_rapi is not None:
@@ -582,17 +694,31 @@ class SupercellClient:
                         )
                         source = "RoyaleAPI"
 
+            timing_line = format_stage_timings(
+                ocr_ms=ocr_duration_ms,
+                clans_ms=clans_ms,
+                pol_ms=pol_ms,
+                royaleapi_ms=royaleapi_ms,
+            )
+
             if matched is None:
                 n_clans = len(checked_clan_tags)
-                diag = (
-                    f"Клан «{clan_name}» [{script_tag}] • проверено {n_clans} кланов"
-                    if clan_name
-                    else f"Ник «{opponent_name}» [{script_tag}] • без клана"
-                )
+                diag_parts: list[str] = []
+                if clan_api_error:
+                    diag_parts.append(clan_api_error)
+                elif clan_zero_api_results and clan_name:
+                    diag_parts.append(f"API вернул 0 кланов по запросу «{clan_name}» [{script_tag}]")
+                elif clan_name:
+                    diag_parts.append(f"Клан «{clan_name}» [{script_tag}] • проверено {n_clans} кланов")
+                else:
+                    diag_parts.append(f"Ник «{opponent_name}» [{script_tag}] • без клана")
                 if royaleapi_blocked:
-                    diag += " • RoyaleAPI под защитой (откройте в браузере)"
+                    diag_parts.append("RoyaleAPI под защитой (откройте в браузере)")
+                if timing_line:
+                    diag_parts.append(timing_line)
+                diag = " • ".join(diag_parts)
 
-                if clan_name or royaleapi_blocked:
+                if clan_name or clan_api_error or royaleapi_blocked:
                     nf_res = {
                         "status": "not_found_in_clans",
                         "searched_name": opponent_name,
@@ -601,9 +727,11 @@ class SupercellClient:
                         "script_tag": script_tag,
                         "royale_api_url": rapi_url,
                         "royale_api_blocked": royaleapi_blocked,
+                        "timings": timing_line,
                         "reason": diag,
                     }
-                    self._dedup_cache[dedup_key] = (nf_res, time.time())
+                    if not clan_api_error:
+                        self._dedup_cache[dedup_key] = (nf_res, time.time())
                     return nf_res
 
                 reason = (
@@ -611,13 +739,21 @@ class SupercellClient:
                     if medals is not None
                     else f"Игрок «{opponent_name}» без клана и медалей — вне топа или ИИ-бот. {diag}"
                 )
-                bot_res = {"status": "bot", "reason": reason, "royale_api_url": rapi_url}
+                bot_res = {
+                    "status": "bot",
+                    "reason": reason,
+                    "royale_api_url": rapi_url,
+                    "clans_checked": n_clans,
+                    "timings": timing_line,
+                }
                 self._dedup_cache[dedup_key] = (bot_res, time.time())
                 return bot_res
 
             found_res = await self._build_found(
                 client, base_url, clean_token, matched, mode, medals, source
             )
+            found_res["clans_checked"] = len(checked_clan_tags)
+            found_res["timings"] = timing_line
             self._dedup_cache[dedup_key] = (found_res, time.time())
             return found_res
 

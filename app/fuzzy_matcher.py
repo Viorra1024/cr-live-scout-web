@@ -73,6 +73,53 @@ def build_clan_search_variants(clan_name: str) -> list[str]:
     return variants
 
 
+def build_clan_prefix_fallback_variants(clan_name: str) -> list[str]:
+    """Secondary fallback clan queries (alphanumeric-stripped and first 4-5 chars) when /clans returns 0 results."""
+    base = normalize_homoglyphs(clan_name).strip()
+    if not base:
+        return []
+    variants: list[str] = []
+    clean_alnum = re.sub(r"[^\w\s]+", "", base).replace("_", "").strip()
+    if len(clean_alnum) >= 3 and clean_alnum.lower() != base.lower():
+        variants.append(clean_alnum)
+    src = clean_alnum if len(clean_alnum) >= 4 else base
+    for length in (5, 4):
+        if len(src) > length:
+            cand = src[:length].strip()
+            if len(cand) >= 3 and cand != base and cand not in variants:
+                variants.append(cand)
+    return variants
+
+
+_EDGE_PUNCT = "._-', "
+
+
+def strip_edge_punctuation(raw: str) -> str:
+    """Strips trailing/leading '.', '_', '-', '\'', ',', and spaces from a nickname."""
+    return normalize_homoglyphs(raw).strip(_EDGE_PUNCT)
+
+
+def build_nickname_variants(raw_name: str) -> list[str]:
+    """
+    Returns up to 3 nickname variants for OCR punctuation resilience:
+    1) original normalized ("iaagooabee.")
+    2) stripped edge punctuation ("iaagooabee")
+    3) trailing '.' replaced with '_' ("iaagooabee_")
+    """
+    norm = normalize_homoglyphs(raw_name).strip()
+    if not norm:
+        return []
+    variants: list[str] = [norm]
+    stripped = strip_edge_punctuation(norm)
+    if stripped and stripped not in variants:
+        variants.append(stripped)
+    if norm.endswith("."):
+        dot_to_under = norm[:-1] + "_"
+        if dot_to_under.strip() and dot_to_under not in variants:
+            variants.append(dot_to_under)
+    return variants
+
+
 def normalize_for_match(raw: str) -> str:
     return _WS_RE.sub("", normalize_homoglyphs(raw).lower())
 
@@ -112,6 +159,19 @@ def string_similarity(a: str, b: str) -> float:
     return max(0.0, min(1.0, base_sim + contains_bonus))
 
 
+def best_nickname_similarity(target_name: str, candidate_name: str) -> float:
+    """Maximum similarity across all 3 nickname punctuation variants vs candidate and its stripped base."""
+    target_variants = build_nickname_variants(target_name)
+    if not target_variants:
+        return 0.0
+    cand_norm = normalize_homoglyphs(candidate_name).strip()
+    cand_stripped = strip_edge_punctuation(candidate_name)
+    cand_variants = [v for v in dict.fromkeys([cand_norm, cand_stripped]) if v]
+    if not cand_variants:
+        return 0.0
+    return max(string_similarity(tv, cv) for tv in target_variants for cv in cand_variants)
+
+
 def rank_clans(
     target_clan_name: str,
     raw_clans: list[ClanCandidate],
@@ -120,13 +180,15 @@ def rank_clans(
 ) -> list[ClanCandidate]:
     """
     Two-wave clan ranking: exactMatch -> similarity bucket -> clanScore -> membersCount.
-    For high leagues callers pass min_members=10 to filter out dead/tiny clans.
+    Never drops all clans when min_members leaves 0 results — falls back to ALL raw_clans.
     """
+    if not raw_clans:
+        return []
     norm_target = normalize_for_match(target_clan_name)
+    filtered = [c for c in raw_clans if c.members_count >= min_members]
+    pool = filtered if filtered else raw_clans
     scored: list[ClanCandidate] = []
-    for clan in raw_clans:
-        if clan.members_count < min_members:
-            continue
+    for clan in pool:
         name_sim = string_similarity(target_clan_name, clan.name)
         member_factor = min(max(clan.members_count, 0), 50) / 50.0
         combined = name_sim * 0.78 + member_factor * 0.22
@@ -152,7 +214,14 @@ def is_confident_wave1_match(
 ) -> bool:
     if match is None:
         return False
-    if normalize_for_match(target_name) != normalize_for_match(match.name):
+    norm_member = normalize_for_match(match.name)
+    norm_member_stripped = normalize_for_match(strip_edge_punctuation(match.name))
+    exact_hit = any(
+        normalize_for_match(v) in (norm_member, norm_member_stripped)
+        for v in build_nickname_variants(target_name)
+        if normalize_for_match(v)
+    )
+    if not exact_hit:
         return False
     if target_trophies and target_trophies > 0 and match.trophies > 0:
         return abs(target_trophies - match.trophies) <= 300
@@ -171,7 +240,7 @@ def score_player_match(
     if not n_target or not n_member:
         return 0.0
 
-    name_sim = string_similarity(n_target, n_member)
+    name_sim = best_nickname_similarity(target_name, member_name)
     len_diff = abs(len(n_target) - len(n_member))
     length_bonus = 0.12 if len_diff == 0 else 0.06 if len_diff == 1 else 0.02 if len_diff == 2 else 0.0
 
@@ -207,7 +276,7 @@ def find_best_member_match(
         return (m.match_score, trophy_tie)
 
     best = max(candidates, key=sort_key)
-    raw_name_sim = string_similarity(target_name, best.name)
+    raw_name_sim = best_nickname_similarity(target_name, best.name)
     if best.match_score >= min_acceptable_score and raw_name_sim >= 0.50:
         return best
     return None
@@ -227,7 +296,7 @@ def find_best_pol_leaderboard_match(
         medal_diff = abs(entry.elo_rating - target_medals)
         if medal_diff > medal_tolerance:
             continue
-        name_sim = string_similarity(target_name, entry.name)
+        name_sim = best_nickname_similarity(target_name, entry.name)
         len_diff = abs(len(n_target) - len(normalize_for_match(entry.name)))
         len_bonus = 0.12 if len_diff == 0 else 0.06 if len_diff == 1 else 0.0
         medal_bonus = 0.16 if medal_diff <= 15 else 0.11 if medal_diff <= 35 else 0.05

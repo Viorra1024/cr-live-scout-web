@@ -349,7 +349,9 @@ async def scan_screenshot(
 
     try:
         cropped_jpeg = crop_and_encode_header(img_bytes)
+        ocr_t0 = time.perf_counter()
         scan_res = await gemini_client.scan_top_bar(g_key, cropped_jpeg)
+        ocr_ms = int((time.perf_counter() - ocr_t0) * 1000)
         rec.last_scan_result = scan_res
         rec.detected_mode_raw = scan_res.detected_mode
 
@@ -395,7 +397,9 @@ async def scan_screenshot(
         need_my = bool(rec.player_tag and not rec.my_decks)
         if need_my:
             enemy_res, my_res = await asyncio.gather(
-                supercell_client.find_opponent_cascade(sc_base, sc_token, scan_res, effective_mode),
+                supercell_client.find_opponent_cascade(
+                    sc_base, sc_token, scan_res, effective_mode, ocr_duration_ms=ocr_ms
+                ),
                 supercell_client.fetch_player_with_decks(sc_base, sc_token, rec.player_tag, effective_mode),
                 return_exceptions=True,
             )
@@ -404,7 +408,9 @@ async def scan_screenshot(
             if isinstance(enemy_res, Exception):
                 raise enemy_res
         else:
-            enemy_res = await supercell_client.find_opponent_cascade(sc_base, sc_token, scan_res, effective_mode)
+            enemy_res = await supercell_client.find_opponent_cascade(
+                sc_base, sc_token, scan_res, effective_mode, ocr_duration_ms=ocr_ms
+            )
 
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         rec.last_scan_duration_ms = elapsed_ms
@@ -430,6 +436,8 @@ async def scan_screenshot(
                 "room_id": rid,
                 "is_bot": False,
                 "not_found_in_clans": True,
+                "clans_checked": enemy_res.get("clans_checked", 0),
+                "timings": enemy_res.get("timings", ""),
                 "royale_api_url": rec.royale_api_url,
                 "summary": f"🔎 Не найден в кланах: {enemy_res['searched_name']}",
                 "state": public.model_dump(),
@@ -453,6 +461,8 @@ async def scan_screenshot(
                 "ok": True,
                 "room_id": rid,
                 "is_bot": True,
+                "clans_checked": enemy_res.get("clans_checked", 0),
+                "timings": enemy_res.get("timings", ""),
                 "summary": f"🤖 {scan_res.opponent_name}: вероятно ИИ-бот",
                 "state": public.model_dump(),
             }
@@ -466,7 +476,7 @@ async def scan_screenshot(
         rec.enemy_search_source = enemy_res.get("search_source")
         rec.is_not_found_in_clans = False
         rec.is_suspected_bot = False
-        rec.search_diagnostic = None
+        rec.search_diagnostic = enemy_res.get("timings") or None
         rec.royale_api_url = None
         rec.bot_message = None
 
@@ -488,6 +498,8 @@ async def scan_screenshot(
             "name_hidden": False,
             "detected_mode": scan_res.detected_mode,
             "effective_mode": effective_mode.value,
+            "clans_checked": enemy_res.get("clans_checked", 0),
+            "timings": enemy_res.get("timings", ""),
             "summary": f"⚡ {rec.enemy_profile.name}: {len(rec.enemy_decks)} кол.{win_txt}{age_txt}",
             "state": public.model_dump(),
         }

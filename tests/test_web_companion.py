@@ -336,3 +336,44 @@ def test_non_war_fallback_priority_and_strict_war():
     # 6) Clan War (WAR) NEVER falls back to League/Ladder/Profile!
     d_war = parse_decks_for_mode([_battle("pathOfLegend", 100), _battle("PvP", 300)], GameMode.WAR, profile)
     assert d_war == []
+
+
+def test_punctuation_clan_fallback_errors_and_timings():
+    import httpx
+    from app.fuzzy_matcher import (
+        best_nickname_similarity,
+        build_clan_prefix_fallback_variants,
+        build_nickname_variants,
+        strip_edge_punctuation,
+    )
+    from app.supercell_client import (
+        build_royaleapi_search_url,
+        format_clan_api_error,
+        format_stage_timings,
+        pick_best_royaleapi_candidate,
+    )
+
+    assert build_nickname_variants("iaagooabee.") == ["iaagooabee.", "iaagooabee", "iaagooabee_"]
+    assert strip_edge_punctuation("iaagooabee.") == "iaagooabee"
+    assert best_nickname_similarity("iaagooabee.", "iaagooabee_") == 1.0
+    assert build_royaleapi_search_url(strip_edge_punctuation("iaagooabee.")).endswith("q=iaagooabee")
+
+    picked = pick_best_royaleapi_candidate(
+        "iaagooabee.",
+        "kkklan",
+        [{"tag": "#2PP89Q", "name": "iaagooabee_", "clan_name": "kkklan"}],
+    )
+    assert picked is not None and picked["tag"] == "#2PP89Q"
+
+    small_clans = [
+        ClanCandidate(tag="#C1", name="kkklan", members_count=4, clan_score=18000),
+        ClanCandidate(tag="#C2", name="kkklan 2", members_count=2, clan_score=5000),
+    ]
+    ranked = rank_clans("kkklan", small_clans, limit=10, min_members=10)
+    assert [c.tag for c in ranked] == ["#C1", "#C2"]
+    assert build_clan_prefix_fallback_variants("kkklan") == ["kkkla", "kkkl"]
+
+    assert "HTTP 403" in format_clan_api_error(RuntimeError("Supercell /clans HTTP 403: denied"))
+    assert format_clan_api_error(httpx.ReadTimeout("timed out")) == "Таймаут кланов"
+    assert format_stage_timings(1100, 700, 200) == "OCR 1.1с • Кланы 0.7с • PoL 0.2с"
+
