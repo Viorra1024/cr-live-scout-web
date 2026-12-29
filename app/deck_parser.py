@@ -241,8 +241,9 @@ def _extract_mode_decks(
     battlelog: list[dict[str, Any]],
     allowed_types: set[str],
     mode_label: str,
-    fallback_current_deck: Optional[DeckInfo],
-    substring_match: Optional[str] = None,
+    substring_matches: tuple[str, ...] = (),
+    any_1v1: bool = False,
+    label_is_exact_badge: bool = False,
 ) -> list[DeckInfo]:
     result: list[DeckInfo] = []
     seen_ids: set[str] = set()
@@ -251,11 +252,21 @@ def _extract_mode_decks(
         if not isinstance(battle, dict):
             continue
         btype = str(battle.get("type") or "")
-        matches = (btype in allowed_types) or (
-            substring_match is not None and substring_match in btype.lower()
-        )
-        if not matches:
-            continue
+        btype_low = btype.lower()
+
+        if any_1v1:
+            team = battle.get("team")
+            opp = battle.get("opponent")
+            if not isinstance(team, list) or len(team) != 1:
+                continue
+            if isinstance(opp, list) and len(opp) != 1:
+                continue
+            if "2v2" in btype_low or "duo" in btype_low:
+                continue
+        else:
+            matches = (btype in allowed_types) or any(sub in btype_low for sub in substring_matches)
+            if not matches:
+                continue
 
         battle_time = str(battle.get("battleTime") or "").strip() or None
         team = battle.get("team")
@@ -266,16 +277,55 @@ def _extract_mode_decks(
             continue
         cards = parse_cards_array(cards_arr)
         if len(cards) == 8:
-            deck = build_deck_info(cards, f"{mode_label} ({btype})", battle_time)
+            label = mode_label if label_is_exact_badge else f"{mode_label} ({btype})"
+            deck = build_deck_info(cards, label, battle_time)
             if deck.id not in seen_ids:
                 seen_ids.add(deck.id)
                 result.append(deck)
         if len(result) >= 4:
             break
 
-    if not result and fallback_current_deck is not None:
-        result.append(fallback_current_deck.model_copy(update={"source_label": f"{mode_label} (текущая)"}))
     return result
+
+
+def _extract_fallback_decks_non_war(
+    battlelog: list[dict[str, Any]],
+    exclude_mode: GameMode,
+    current_deck: Optional[DeckInfo],
+) -> list[DeckInfo]:
+    """Fallback priority order for non-CW modes:
+    league (pathOfLegend) -> ladder (PvP) -> challenge/tournament -> any recent 1v1 -> profile currentDeck.
+    """
+    steps: list[tuple[GameMode | None, set[str], tuple[str, ...], str, bool]] = [
+        (GameMode.PATH_OF_LEGEND, PATH_OF_LEGEND_TYPES, ("pathoflegend",), "из Лиги", False),
+        (GameMode.LADDER, LADDER_BATTLE_TYPES, (), "из Ладдера", False),
+        (
+            GameMode.CHALLENGE,
+            CHALLENGE_TYPES | TOURNAMENT_TYPES,
+            ("challenge", "tournament"),
+            "из Испытания",
+            False,
+        ),
+        (None, set(), (), "из 1v1", True),
+    ]
+
+    for step_mode, allowed_types, subs, badge, any_1v1 in steps:
+        if step_mode is not None and step_mode == exclude_mode:
+            continue
+        found = _extract_mode_decks(
+            battlelog,
+            allowed_types=allowed_types,
+            mode_label=badge,
+            substring_matches=subs,
+            any_1v1=any_1v1,
+            label_is_exact_badge=True,
+        )
+        if found:
+            return found
+
+    if current_deck is not None:
+        return [current_deck.model_copy(update={"source_label": "из Профиля"})]
+    return []
 
 
 def parse_decks_for_mode(
@@ -284,13 +334,21 @@ def parse_decks_for_mode(
     player_profile: Optional[PlayerProfile] = None,
 ) -> list[DeckInfo]:
     cur = player_profile.current_deck if player_profile else None
+
+    # Clan War: STRICT 32-unique-cards rule, NEVER pad or fallback from other modes
     if mode == GameMode.WAR:
         return extract_strict_war_decks(battlelog)
-    if mode == GameMode.LADDER:
-        return _extract_mode_decks(battlelog, LADDER_BATTLE_TYPES, "Трофейная дорога", cur)
+
     if mode == GameMode.PATH_OF_LEGEND:
-        return _extract_mode_decks(battlelog, PATH_OF_LEGEND_TYPES, "Путь легенд", cur)
-    if mode == GameMode.TOURNAMENT:
-        decks = _extract_mode_decks(battlelog, TOURNAMENT_TYPES, "Турнир", None, substring_match="tournament")
-        return decks or _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Турнир/Испытание", cur, substring_match="challenge")
-    return _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Испытания", None, substring_match="challenge")
+        primary = _extract_mode_decks(battlelog, PATH_OF_LEGEND_TYPES, "Путь легенд", ("pathoflegend",))
+    elif mode == GameMode.LADDER:
+        primary = _extract_mode_decks(battlelog, LADDER_BATTLE_TYPES, "Трофейная дорога")
+    elif mode == GameMode.TOURNAMENT:
+        primary = _extract_mode_decks(battlelog, TOURNAMENT_TYPES, "Турнир", ("tournament",))
+    else:
+        primary = _extract_mode_decks(battlelog, CHALLENGE_TYPES, "Испытания", ("challenge",))
+
+    if primary:
+        return primary
+
+    return _extract_fallback_decks_non_war(battlelog, exclude_mode=mode, current_deck=cur)

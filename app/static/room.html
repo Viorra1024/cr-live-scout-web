@@ -241,21 +241,34 @@
     .deck-sub { font-size: 11.5px; color: var(--muted); }
     .pct-pill { font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: #1a253a; }
 
-    .cards-4x2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+    .src-badge {
+      display: inline-block;
+      font-size: 10.5px;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: rgba(59, 130, 246, 0.22);
+      border: 1px solid rgba(96, 165, 250, 0.55);
+      color: #93c5fd;
+      margin-left: 5px;
+      vertical-align: middle;
+    }
+
+    .cards-4x2 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
     .c-cell {
       position: relative;
-      aspect-ratio: 0.84;
-      background: var(--surface2);
-      border: 1.5px solid #2b3b54;
-      border-radius: 8px;
+      aspect-ratio: 0.82;
+      background: transparent;
+      border: none;
+      border-radius: 7px;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 1px;
+      padding: 0;
       overflow: hidden;
     }
-    .c-cell.evo { background: #2e1065; border: 2px solid var(--evo); }
-    .c-cell.hero, .c-cell.champ { background: #422006; border: 2px solid var(--hero); }
+    .c-cell.evo { border: 2px solid var(--evo); box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.4); }
+    .c-cell.hero, .c-cell.champ { border: 2px solid var(--hero); box-shadow: inset 0 0 0 1px rgba(250, 204, 21, 0.4); }
     .c-cell img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .f-badge {
       position: absolute; top: 2px; right: 2px;
@@ -337,7 +350,7 @@
       <div id="pipErrorBanner" style="display:none;margin-top:8px;padding:8px 11px;border-radius:10px;background:#3b1922;border:1px solid #f87171;color:#fecaca;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-word;"></div>
 
       <div class="pip-preview-wrap">
-        <canvas id="pipCanvas" width="960" height="220"></canvas>
+        <canvas id="pipCanvas" width="960" height="172"></canvas>
         <div class="quick-row" style="justify-content:space-between;">
           <div style="display:flex;gap:6px;flex-wrap:wrap;" id="pipDeckSwitchRow"></div>
           <button id="btnMp4PipQuick" class="btn" style="display:none;" onclick="startMp4FallbackPip()" title="40-секундный MP4 (по 10с на каждую колоду — листайте кнопками -10с/+10с в iOS PiP)">
@@ -356,11 +369,11 @@
         <div class="opt-row">
           <div>
             <div style="font-weight:700;">Раскладка PiP-окна</div>
-            <div style="font-size:11.5px;color:var(--muted);">8×1 с нижним отступом (~22%) под плеер iOS или сетка 4×2</div>
+            <div style="font-size:11.5px;color:var(--muted);">Плотная полоска 8×1 или крупная сетка 4×2 без пустых полей</div>
           </div>
           <div class="seg">
-            <button id="btnLayoutStrip" class="on" onclick="setPipLayout('STRIP_8X1')">8×1 (960×220)</button>
-            <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (640×340)</button>
+            <button id="btnLayoutStrip" class="on" onclick="setPipLayout('STRIP_8X1')">8×1 (полоска)</button>
+            <button id="btnLayoutGrid" onclick="setPipLayout('GRID_4X2')">4×2 (сетка)</button>
           </div>
         </div>
         <div class="opt-row" id="cwPipModeRow" style="display:none;">
@@ -601,7 +614,7 @@
       document.getElementById('btnLayoutStrip').className = isStrip ? 'on' : '';
       document.getElementById('btnLayoutGrid').className = !isStrip ? 'on' : '';
       const targetW = isStrip ? 960 : 640;
-      const targetH = isStrip ? 220 : 340;
+      const targetH = isStrip ? 172 : 320;
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
@@ -654,42 +667,41 @@
 
     function drawCardOnCanvas(card, x, y, w, h) {
       const form = (card.card_form || 'NORMAL').toUpperCase();
-      let bg = '#162032', border = '#2d3e58';
-      if (form === 'EVOLUTION') { bg = '#2e1065'; border = '#a855f7'; }
-      else if (form === 'HERO' || form === 'CHAMPION') { bg = '#422006'; border = '#facc15'; }
-
-      roundRect(ctx, x, y, w, h, 8);
-      ctx.fillStyle = bg;
-      ctx.fill();
-      ctx.lineWidth = form === 'NORMAL' ? 1.2 : 2.5;
-      ctx.strokeStyle = border;
-      ctx.stroke();
+      const isSpecial = form !== 'NORMAL';
+      const inset = isSpecial ? 2 : 0;
 
       const img = loadCardImage(card.effective_icon_url || card.icon_url);
       if (img && img.complete && img.naturalWidth > 0) {
-        const pad = 1;
-        const availW = w - pad * 2, availH = h - pad * 2;
+        const availW = w - inset * 2, availH = h - inset * 2;
         const ratio = Math.min(availW / img.naturalWidth, availH / img.naturalHeight);
         const dw = img.naturalWidth * ratio, dh = img.naturalHeight * ratio;
         ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
       } else {
+        roundRect(ctx, x, y, w, h, 6);
+        ctx.fillStyle = '#162032';
+        ctx.fill();
         ctx.fillStyle = '#cbd5e1';
         ctx.font = 'bold 12px -apple-system, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText((card.name || '').slice(0, 8), x + w / 2, y + h / 2 + 4);
       }
 
-      // EVO / HERO / Champion badge only (no elixir numbers)
-      if (form !== 'NORMAL') {
+      // Thin colored outline + corner badge ONLY for EVO / HERO / Champion (no dark box on normal cards)
+      if (isSpecial) {
+        roundRect(ctx, x, y, w, h, 7);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = form === 'EVOLUTION' ? '#a855f7' : '#facc15';
+        ctx.stroke();
+
         const lbl = form === 'EVOLUTION' ? 'EVO' : form === 'HERO' ? 'HERO' : '★';
         const bw = lbl.length > 1 ? 34 : 18;
-        roundRect(ctx, x + w - bw - 2, y + 2, bw, 15, 4);
+        roundRect(ctx, x + w - bw - 2, y + 2, bw, 14, 4);
         ctx.fillStyle = form === 'EVOLUTION' ? '#9333ea' : '#eab308';
         ctx.fill();
         ctx.fillStyle = form === 'EVOLUTION' ? '#fff' : '#0f172a';
         ctx.font = '900 9px -apple-system, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(lbl, x + w - 2 - bw / 2, y + 13);
+        ctx.fillText(lbl, x + w - 2 - bw / 2, y + 12);
       }
       ctx.textAlign = 'left';
     }
@@ -699,20 +711,19 @@
     function drawLivePulseDot(w) {
       // Subtle blinking dot every 700ms so iOS WebKit always receives fresh active video frames
       ctx.beginPath();
-      ctx.arc(w - 14, 14, 4, 0, Math.PI * 2);
+      ctx.arc(w - 11, 11, 3.5, 0, Math.PI * 2);
       ctx.fillStyle = canvasPulseOn ? 'rgba(74, 222, 128, 0.85)' : 'rgba(74, 222, 128, 0.22)';
       ctx.fill();
     }
 
     function drawPlaceholderBanner(title, subtitle, accentColor) {
       const w = canvas.width, h = canvas.height;
-      const safeBottom = pipLayout === 'STRIP_8X1' ? Math.round(h * 0.22) : 44;
-      const midY = Math.floor((h - safeBottom) / 2);
+      const midY = Math.floor(h / 2);
 
-      ctx.fillStyle = '#0f172a';
-      roundRect(ctx, 2, 2, w - 4, h - 4, 16);
+      ctx.fillStyle = '#0d1424';
+      roundRect(ctx, 1, 1, w - 2, h - 2, 12);
       ctx.fill();
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.5;
       ctx.strokeStyle = '#26354d';
       ctx.stroke();
 
@@ -766,12 +777,12 @@
         return;
       }
 
-      // Draw active enemy deck (autoslider cycles every 4.5s in LIVE_AUTOSLIDE mode)
-      ctx.fillStyle = '#0f172a';
-      roundRect(ctx, 2, 2, w - 4, h - 4, 16);
+      // Compact frame with minimal outer padding (6px) and zero bottom dead space in live captureStream
+      ctx.fillStyle = '#0d1424';
+      roundRect(ctx, 1, 1, w - 2, h - 2, 12);
       ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = '#283750';
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#25344d';
       ctx.stroke();
 
       drawLivePulseDot(w);
@@ -786,33 +797,34 @@
       const age = deck.battle_age || roomState.enemy_last_battle_age;
       const isUsed = (roomState.enemy_deck_statuses?.[idx] || 'AVAILABLE') === 'USED';
 
-      // Corner page badge "1/4"
+      // Compact corner page badge "1/4"
       const badgeTxt = `${idx + 1}/${deckCount}`;
-      roundRect(ctx, 10, 6, 36, 18, 5);
+      roundRect(ctx, 6, 4, 34, 16, 4);
       ctx.fillStyle = '#1d4ed8';
       ctx.fill();
       ctx.fillStyle = '#fff';
-      ctx.font = '800 12px -apple-system, sans-serif';
+      ctx.font = '800 11px -apple-system, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(badgeTxt, 28, 19);
+      ctx.fillText(badgeTxt, 23, 15.5);
       ctx.textAlign = 'left';
 
       const parts = [enemyName, `💧${deck.avg_elixir}`];
+      if (deck.source_label && deck.source_label.startsWith('из ')) parts.push(deck.source_label);
       if (refPct != null) parts.push(`${refPct}%`);
       if (age) parts.push(age);
       if (isUsed) parts.push('✓ СЫГРАНА');
 
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '800 14px -apple-system, sans-serif';
-      ctx.fillText(parts.join(' • '), 54, 20);
+      ctx.font = '800 13px -apple-system, sans-serif';
+      ctx.fillText(parts.join(' • '), 46, 16.5);
 
       // Right-aligned my war deck win % chips
       const chances = roomState.per_enemy_my_win_chances?.[idx] || [];
       if (chances.length && roomState.config?.show_my_war_win_pct) {
         const vals = chances.map((c) => c.win_chance_percent);
         const best = Math.max(...vals), worst = Math.min(...vals);
-        let rx = w - 26;
-        ctx.font = '800 13px -apple-system, sans-serif';
+        let rx = w - 22;
+        ctx.font = '800 12px -apple-system, sans-serif';
         ctx.textAlign = 'right';
         for (let i = chances.length - 1; i >= 0; i--) {
           const c = chances[i];
@@ -823,23 +835,23 @@
             else if (c.win_chance_percent === worst) col = c.win_chance_percent >= 46 ? '#fb923c' : '#f87171';
           } else if (c.win_chance_percent >= 56) col = '#4ade80';
           ctx.fillStyle = col;
-          ctx.fillText(txt, rx, 20);
-          rx -= ctx.measureText(txt).width + 12;
+          ctx.fillText(txt, rx, 16.5);
+          rx -= ctx.measureText(txt).width + 10;
         }
         ctx.textAlign = 'left';
       }
 
       const cards = deck.cards.slice(0, 8);
-      const safeBottom = pipLayout === 'STRIP_8X1' ? Math.round(h * 0.22) : 44;
+      const padX = 6, topY = 23, padBottom = 6;
       if (pipLayout === 'STRIP_8X1') {
-        const padX = 8, topY = 28, gap = 4;
+        const gap = 4;
         const cw = Math.floor((w - padX * 2 - gap * 7) / 8);
-        const ch = h - topY - safeBottom;
+        const ch = h - topY - padBottom;
         cards.forEach((c, i) => drawCardOnCanvas(c, padX + i * (cw + gap), topY, cw, ch));
       } else {
-        const padX = 10, topY = 30, gap = 5;
+        const gap = 5;
         const cw = Math.floor((w - padX * 2 - gap * 3) / 4);
-        const ch = Math.floor((h - topY - safeBottom - gap) / 2);
+        const ch = Math.floor((h - topY - padBottom - gap) / 2);
         cards.forEach((c, i) => {
           const r = Math.floor(i / 4), col = i % 4;
           drawCardOnCanvas(c, padX + col * (cw + gap), topY + r * (ch + gap), cw, ch);
@@ -1232,11 +1244,13 @@
         const isFocus = side === 'enemy' && idx === (roomState.active_enemy_deck_index || 0);
         const refPct = side === 'enemy' ? roomState.per_enemy_ref_win_pct?.[idx] : null;
         const ageTxt = d.battle_age ? ` • ⏱ ${esc(d.battle_age)}` : '';
+        const isFallbackSrc = (d.source_label || '').startsWith('из ');
+        const srcBadgeHtml = isFallbackSrc ? `<span class="src-badge">${esc(d.source_label)}</span>` : '';
         return `
           <div class="deck-card ${isUsed ? 'is-used' : ''} ${isFocus ? 'is-pip-focus' : ''}">
             <div class="deck-top">
               <div>
-                <div class="deck-title">#${idx + 1}/${decks.length} • 💧${d.avg_elixir} • ${esc(d.win_condition)}</div>
+                <div class="deck-title">#${idx + 1}/${decks.length} • 💧${d.avg_elixir} • ${esc(d.win_condition)}${srcBadgeHtml}</div>
                 <div class="deck-sub">${esc(d.source_label)}${ageTxt}</div>
               </div>
               ${refPct != null ? `<span class="pct-pill" style="color:${pctCol(refPct)}">${refPct}%</span>` : ''}

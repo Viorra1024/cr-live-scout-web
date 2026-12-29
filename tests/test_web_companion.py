@@ -292,3 +292,47 @@ def test_homoglyphs_clan_variants_and_royaleapi_fallback():
     assert extract_tag_from_text("https://royaleapi.com/player/2pp89q") == "#2PP89Q"
 
 
+def test_non_war_fallback_priority_and_strict_war():
+    from app.deck_parser import parse_decks_for_mode
+
+    def _battle(btype: str, start_id: int, team_size: int = 1) -> dict:
+        cards = [_card_json(start_id + i, f"Card{start_id + i}") for i in range(8)]
+        return {
+            "type": btype,
+            "battleTime": "20261228T210000.000Z",
+            "team": [{"cards": cards}] * team_size,
+            "opponent": [{"cards": cards}] * team_size,
+        }
+
+    profile_deck = _sample_deck("cur", 900)
+    profile = PlayerProfile(tag="#TEST", name="Test", trophies=9000, current_deck=profile_deck)
+
+    # 1) Target LADDER missing -> falls back to League first ("из Лиги")
+    bl_league_and_chal = [_battle("challenge", 200), _battle("pathOfLegend", 100)]
+    d1 = parse_decks_for_mode(bl_league_and_chal, GameMode.LADDER, profile)
+    assert len(d1) == 1 and d1[0].source_label == "из Лиги"
+
+    # 2) Target PATH_OF_LEGEND missing -> falls back to Ladder ("из Ладдера")
+    bl_ladder_and_chal = [_battle("challenge", 200), _battle("PvP", 300)]
+    d2 = parse_decks_for_mode(bl_ladder_and_chal, GameMode.PATH_OF_LEGEND, profile)
+    assert len(d2) == 1 and d2[0].source_label == "из Ладдера"
+
+    # 3) Target LADDER missing, only challenge exists -> "из Испытания"
+    d3 = parse_decks_for_mode([_battle("grandChallenge", 400)], GameMode.LADDER, profile)
+    assert len(d3) == 1 and d3[0].source_label == "из Испытания"
+
+    # 4) Target LADDER missing, only custom 1v1 exists (skipping 2v2) -> "из 1v1"
+    d4 = parse_decks_for_mode(
+        [_battle("2v2", 500, team_size=2), _battle("casual1v1", 600, team_size=1)],
+        GameMode.LADDER,
+        profile,
+    )
+    assert len(d4) == 1 and d4[0].source_label == "из 1v1"
+
+    # 5) Empty battlelog -> falls back to profile currentDeck ("из Профиля")
+    d5 = parse_decks_for_mode([], GameMode.PATH_OF_LEGEND, profile)
+    assert len(d5) == 1 and d5[0].source_label == "из Профиля"
+
+    # 6) Clan War (WAR) NEVER falls back to League/Ladder/Profile!
+    d_war = parse_decks_for_mode([_battle("pathOfLegend", 100), _battle("PvP", 300)], GameMode.WAR, profile)
+    assert d_war == []

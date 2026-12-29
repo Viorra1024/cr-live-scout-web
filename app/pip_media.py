@@ -80,38 +80,40 @@ def _draw_card_tile(
     w: int,
     h: int,
 ) -> None:
-    """Compact elixir-free card tile: larger icon, tighter padding, EVO/HERO border & badge only."""
-    if card.card_form == CardForm.EVOLUTION:
-        bg, border, bw_line = (46, 16, 101), (168, 85, 247), 3
-    elif card.card_form in (CardForm.HERO, CardForm.CHAMPION):
-        bg, border, bw_line = (66, 32, 6), (250, 204, 21), 3
-    else:
-        bg, border, bw_line = (22, 32, 50), (45, 62, 88), 1
-
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=8, fill=bg, outline=border, width=bw_line)
+    """Full-bleed elixir-free card tile: no dark box/padding on normal cards, thin outline+badge for EVO/HERO."""
+    is_special = card.card_form != CardForm.NORMAL
+    inset = 2 if is_special else 0
 
     if icon_bytes:
         try:
             with Image.open(io.BytesIO(icon_bytes)) as ic:
                 ic = ic.convert("RGBA")
-                ic.thumbnail((max(18, w - 2), max(18, h - 2)), Image.Resampling.LANCZOS)
-                ix = x + (w - ic.width) // 2
-                iy = y + (h - ic.height) // 2
+                target_w = max(18, w - inset * 2)
+                target_h = max(18, h - inset * 2)
+                scale = min(target_w / ic.width, target_h / ic.height)
+                nw = max(18, int(round(ic.width * scale)))
+                nh = max(18, int(round(ic.height * scale)))
+                ic = ic.resize((nw, nh), Image.Resampling.LANCZOS)
+                ix = x + (w - nw) // 2
+                iy = y + (h - nh) // 2
                 canvas.paste(ic, (ix, iy), ic)
         except Exception:
             pass
     else:
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=6, fill=(22, 32, 50))
         f_small = _load_font(12, bold=True)
-        draw.text((x + 5, y + h // 2 - 7), card.name[:9], fill=(226, 232, 240), font=f_small)
+        draw.text((x + 4, y + h // 2 - 7), card.name[:9], fill=(226, 232, 240), font=f_small)
 
-    # EVO / HERO / Champion badge only (no elixir numbers)
-    if card.card_form != CardForm.NORMAL:
+    # Thin colored outline + corner badge ONLY for EVO / HERO / Champion
+    if is_special:
+        border = (168, 85, 247) if card.card_form == CardForm.EVOLUTION else (250, 204, 21)
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=7, outline=border, width=3)
         label = "EVO" if card.card_form == CardForm.EVOLUTION else "HERO" if card.card_form == CardForm.HERO else "★"
         b_bg = (147, 51, 234) if card.card_form == CardForm.EVOLUTION else (234, 179, 8)
         b_fg = (255, 255, 255) if card.card_form == CardForm.EVOLUTION else (15, 23, 42)
         bw = 34 if len(label) > 1 else 18
-        draw.rounded_rectangle([x + w - bw - 2, y + 2, x + w - 2, y + 17], radius=4, fill=b_bg)
-        draw.text((x + w - bw + 2, y + 4), label, fill=b_fg, font=_load_font(9, bold=True))
+        draw.rounded_rectangle([x + w - bw - 2, y + 2, x + w - 2, y + 16], radius=4, fill=b_bg)
+        draw.text((x + w - bw + 2, y + 3), label, fill=b_fg, font=_load_font(9, bold=True))
 
 
 async def render_pip_frame(
@@ -120,44 +122,45 @@ async def render_pip_frame(
     deck_index: Optional[int] = None,
 ) -> Image.Image:
     is_strip = layout == PipLayoutMode.STRIP_8X1
-    # 8x1 uses 960x220 so bottom ~22% (~48px) stays clear of iOS PiP controls (-10s/+10s)
-    width, height = (960, 220) if is_strip else (640, 340)
-    safe_bottom = int(height * 0.22) if is_strip else 44
+    # Bottom safe-area (~22%) is applied STRICTLY to MP4 8x1 mode so iOS -10s/+10s controls stay clear.
+    # 4x2 grid uses minimal 6px bottom padding for maximum card size.
+    width, height = (960, 220) if is_strip else (640, 320)
+    safe_bottom = int(height * 0.22) if is_strip else 6
 
     img = Image.new("RGB", (width, height), (8, 13, 26))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([2, 2, width - 3, height - 3], radius=14, fill=(15, 23, 42), outline=(45, 62, 88), width=2)
+    draw.rounded_rectangle([1, 1, width - 2, height - 2], radius=12, fill=(13, 20, 36), outline=(38, 52, 74), width=1)
 
     f_title = _load_font(20, bold=True)
     f_sub = _load_font(14, bold=False)
 
     if state.is_scanning:
-        draw.text((24, (height - safe_bottom) // 2 - 20), "⚡ CR Live Scout • Сканирование...", fill=(96, 165, 250), font=f_title)
-        draw.text((24, (height - safe_bottom) // 2 + 8), state.status_message[:75], fill=(203, 213, 225), font=f_sub)
+        draw.text((20, (height - safe_bottom) // 2 - 18), "⚡ CR Live Scout • Сканирование...", fill=(96, 165, 250), font=f_title)
+        draw.text((20, (height - safe_bottom) // 2 + 8), state.status_message[:75], fill=(203, 213, 225), font=f_sub)
         return img
 
     if state.is_name_hidden:
-        draw.text((24, (height - safe_bottom) // 2 - 20), "Ник скрыт режимом", fill=(250, 204, 21), font=f_title)
-        draw.text((24, (height - safe_bottom) // 2 + 8), "Жду следующий скан...", fill=(148, 163, 184), font=f_sub)
+        draw.text((20, (height - safe_bottom) // 2 - 18), "Ник скрыт режимом", fill=(250, 204, 21), font=f_title)
+        draw.text((20, (height - safe_bottom) // 2 + 8), "Жду следующий скан...", fill=(148, 163, 184), font=f_sub)
         return img
 
     if state.is_not_found_in_clans:
         opp = state.last_scan_result.opponent_name if state.last_scan_result else "Игрок"
-        draw.text((24, (height - safe_bottom) // 2 - 20), f"Не найден в кланах: {opp}", fill=(147, 197, 253), font=f_title)
-        draw.text((24, (height - safe_bottom) // 2 + 8), (state.search_diagnostic or "")[:80], fill=(203, 213, 225), font=f_sub)
+        draw.text((20, (height - safe_bottom) // 2 - 18), f"Не найден в кланах: {opp}", fill=(147, 197, 253), font=f_title)
+        draw.text((20, (height - safe_bottom) // 2 + 8), (state.search_diagnostic or "")[:80], fill=(203, 213, 225), font=f_sub)
         return img
 
     if state.is_suspected_bot:
         opp = state.last_scan_result.opponent_name if state.last_scan_result else "Враг"
-        draw.text((24, (height - safe_bottom) // 2 - 20), f"Вероятно ИИ-бот: {opp}", fill=(251, 146, 60), font=f_title)
-        draw.text((24, (height - safe_bottom) // 2 + 8), (state.bot_message or "")[:80], fill=(203, 213, 225), font=f_sub)
+        draw.text((20, (height - safe_bottom) // 2 - 18), f"Вероятно ИИ-бот: {opp}", fill=(251, 146, 60), font=f_title)
+        draw.text((20, (height - safe_bottom) // 2 + 8), (state.bot_message or "")[:80], fill=(203, 213, 225), font=f_sub)
         return img
 
     if not state.enemy_decks:
         msg = state.error_message or "Жду скан"
         col = (248, 113, 113) if state.error_message else (147, 197, 253)
-        draw.text((28, (height - safe_bottom) // 2 - 20), f"⚡ CR Live Scout • #{state.room_id}", fill=(248, 250, 252), font=f_title)
-        draw.text((28, (height - safe_bottom) // 2 + 8), msg[:80], fill=col, font=f_sub)
+        draw.text((20, (height - safe_bottom) // 2 - 18), f"⚡ CR Live Scout • #{state.room_id}", fill=(248, 250, 252), font=f_title)
+        draw.text((20, (height - safe_bottom) // 2 + 8), msg[:80], fill=col, font=f_sub)
         return img
 
     idx = deck_index if deck_index is not None else state.active_enemy_deck_index
@@ -169,6 +172,8 @@ async def render_pip_frame(
     is_used = (state.enemy_deck_statuses.get(idx) or "AVAILABLE") == "USED"
 
     header_parts = [f"{idx + 1}/{len(state.enemy_decks)}", enemy_name[:16], f"{deck.avg_elixir} эл."]
+    if deck.source_label.startswith("из "):
+        header_parts.append(deck.source_label)
     if win_pct is not None:
         header_parts.append(f"{win_pct}%")
     if age:
@@ -181,27 +186,26 @@ async def render_pip_frame(
         chips_str = "  ".join(f"К{c.deck_index + 1}:{c.win_chance_percent}%" for c in chances[:4])
         header_parts.append(chips_str)
 
-    draw.text((12, 7), " • ".join(header_parts)[:108], fill=(248, 250, 252), font=_load_font(14, bold=True))
+    draw.text((8, 4), " • ".join(header_parts)[:108], fill=(248, 250, 252), font=_load_font(13, bold=True))
 
     icons = await asyncio.gather(*(fetch_icon_bytes(c.effective_icon_url or c.icon_url) for c in deck.cards[:8]))
 
     if is_strip:
-        pad_x, top_y, gap = 8, 28, 4
+        pad_x, top_y, gap = 6, 22, 4
         tile_w = (width - 2 * pad_x - 7 * gap) // 8
         tile_h = height - top_y - safe_bottom
         for i, card in enumerate(deck.cards[:8]):
             cx = pad_x + i * (tile_w + gap)
             _draw_card_tile(img, draw, card, icons[i], cx, top_y, tile_w, tile_h)
-        # Subtle hint in the bottom safe area (covered by iOS player controls when tapped)
         if len(state.enemy_decks) > 1:
             draw.text(
-                (14, height - 24),
-                f"Колода {idx + 1}/{len(state.enemy_decks)} • используйте -10с / +10с для переключения",
+                (10, height - 22),
+                f"Колода {idx + 1}/{len(state.enemy_decks)} • -10с / +10с",
                 fill=(100, 116, 139),
-                font=_load_font(12, bold=False),
+                font=_load_font(11, bold=False),
             )
     else:
-        pad_x, top_y, gap = 10, 30, 5
+        pad_x, top_y, gap = 6, 22, 5
         tile_w = (width - 2 * pad_x - 3 * gap) // 4
         tile_h = (height - top_y - safe_bottom - gap) // 2
         for i, card in enumerate(deck.cards[:8]):
@@ -209,13 +213,6 @@ async def render_pip_frame(
             cx = pad_x + c_i * (tile_w + gap)
             cy = top_y + r_i * (tile_h + gap)
             _draw_card_tile(img, draw, card, icons[i], cx, cy, tile_w, tile_h)
-        if len(state.enemy_decks) > 1:
-            draw.text(
-                (14, height - 24),
-                f"Колода {idx + 1}/{len(state.enemy_decks)} • -10с / +10с",
-                fill=(100, 116, 139),
-                font=_load_font(12, bold=False),
-            )
 
     return img
 
