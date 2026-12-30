@@ -109,6 +109,11 @@ def normalize_clan_name(raw: str) -> str:
     return "".join(ch for ch in normalize_for_match(raw) if ch.isalnum())
 
 
+def is_explicit_no_clan(raw_clan: str) -> bool:
+    norm = (raw_clan or "").strip().lower()
+    return norm in ("", "no clan", "noclan", "без клана", "none", "-", "—")
+
+
 def detect_script_tag(raw: str, normalized: str) -> str:
     if (raw or "").strip() != (normalized or "").strip():
         return "MIX→LAT"

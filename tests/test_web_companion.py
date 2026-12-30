@@ -605,5 +605,174 @@ def test_format_stage_timings_with_model_and_clans_count():
     )
     assert "0 игроков" in format_stage_timings(royaleapi_ms=2500, royaleapi_found=0)
     assert "найдено 18, совпал 0" in format_stage_timings(royaleapi_ms=2500, royaleapi_found=18)
+    assert "PoL пропущен (<2000)" in format_stage_timings(
+        ocr_ms=1400, cache_ms=0, pol_skipped_reason="<2000"
+    )
+
+
+def test_clanless_low_medals_skips_pol_and_uses_cache_and_royaleapi(monkeypatch):
+    import asyncio
+    from app.fuzzy_matcher import is_explicit_no_clan
+    from app.supercell_client import (
+        SupercellClient,
+        filter_clanless_exact_candidates,
+        pick_best_verified_clanless_candidate,
+    )
+
+    assert is_explicit_no_clan("") is True
+    assert is_explicit_no_clan("No Clan") is True
+    assert is_explicit_no_clan("Без клана") is True
+    assert is_explicit_no_clan("Akatsuki") is False
+
+    # 1) Multiple clanless namesakes disambiguation by mode + trophies + battleTime
+    cands = [
+        {"tag": "#WITHCLAN", "name": "SoloPlayer", "clan_name": "SomeClan"},
+        {"tag": "#NOCLAN1", "name": "SoloPlayer", "clan_name": ""},
+        {"tag": "#NOCLAN2", "name": "SoloPlayer", "clan_name": "No Clan"},
+    ]
+    clanless = filter_clanless_exact_candidates("SoloPlayer", cands)
+    assert [c["tag"] for c in clanless] == ["#NOCLAN1", "#NOCLAN2"]
+
+    cards = [_card_json(i, f"C{i}") for i in range(1, 9)]
+    bl_pol = [{"type": "pathOfLegend", "battleTime": "20261230T100000.000Z", "team": [{"cards": cards}]}]
+    bl_pvp = [{"type": "PvP", "battleTime": "20261230T090000.000Z", "team": [{"cards": cards}]}]
+    best_v = pick_best_verified_clanless_candidate(
+        [
+            (cands[1], PlayerProfile(tag="#NOCLAN1", name="SoloPlayer", trophies=7120), bl_pol),
+            (cands[2], PlayerProfile(tag="#NOCLAN2", name="SoloPlayer", trophies=8500), bl_pvp),
+        ],
+        GameMode.PATH_OF_LEGEND,
+        7100,
+    )
+    assert best_v is not None and best_v.tag == "#NOCLAN1"
+
+    # 2) Clanless + low medals (<2000): skips clan bridge & PoL, falls through to RoyaleAPI, caches candidate
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        pc = PlayerCache(db_path=tmp.name)
+        sc = SupercellClient(player_cache=pc)
+        pol_called = False
+        clans_called = False
+
+        async def _fail_pol(*args, **kwargs):
+            nonlocal pol_called
+            pol_called = True
+            return []
+
+        async def _fail_clans(*args, **kwargs):
+            nonlocal clans_called
+            clans_called = True
+            return []
+
+        async def _fake_rapi(client, opponent_name):
+            assert opponent_name == "Mamu"
+            return (
+                [
+                    {"tag": "#CLANNED", "name": "Mamu", "clan_name": "SomeClan"},
+                    {"tag": "#SOLO1", "name": "Mamu", "clan_name": "No Clan"},
+                ],
+                False,
+            )
+
+        async def _fake_build_found(client, base_url, token, match, mode, league_medals, source):
+            profile = PlayerProfile(tag=match.tag, name=match.name, trophies=7200)
+            pc.upsert(
+                CachedPlayerEntry(
+                    tag=profile.tag,
+                    name=profile.name,
+                    clan_name="",
+                    trophies=profile.trophies,
+                    league_medals=league_medals,
+                )
+            )
+            return {
+                "status": "found",
+                "match": match,
+                "profile": profile,
+                "decks": [_sample_deck("d", 1)],
+                "last_battle_time": "20261230T100000.000Z",
+                "search_source": source,
+            }
+
+        monkeypatch.setattr(sc, "_get_or_fetch_pol_leaderboard_non_blocking", _fail_pol)
+        monkeypatch.setattr(sc, "_search_clans", _fail_clans)
+        monkeypatch.setattr(sc, "_search_royaleapi_by_name", _fake_rapi)
+        monkeypatch.setattr(sc, "_build_found", _fake_build_found)
+
+        res = asyncio.run(
+            sc.find_opponent_cascade(
+                "https://proxy.royaleapi.dev/v1",
+                "tok",
+                GeminiScanResult(
+                    opponent_name="Мами",
+                    clan_name="No Clan",
+                    league_medals=1500,
+                    model_used="gemini-3.5-flash-lite",
+                ),
+                GameMode.PATH_OF_LEGEND,
+                ocr_duration_ms=1400,
+            )
+        )
+        assert res["status"] == "found"
+        assert res["match"].tag == "#SOLO1"
+        assert pol_called is False
+        assert clans_called is False
+        assert "PoL пропущен (<2000)" in res["timings"]
+        assert "Кэш" in res["timings"]
+        assert pc.find_candidates("Мами", "", None, 1500)[0].tag == "#SOLO1"
+
+        # 3) When RoyaleAPI is blocked and cache is empty -> transparent clanless status + Latinized URL
+        pc2 = PlayerCache(db_path=tmp.name + ".empty")
+        sc2 = SupercellClient(player_cache=pc2)
+
+        async def _blocked_rapi(client, opponent_name):
+            return [], True
+
+        monkeypatch.setattr(sc2, "_get_or_fetch_pol_leaderboard_non_blocking", _fail_pol)
+        monkeypatch.setattr(sc2, "_search_clans", _fail_clans)
+        monkeypatch.setattr(sc2, "_search_royaleapi_by_name", _blocked_rapi)
+        monkeypatch.setattr(sc2, "_build_found", _fake_build_found)
+
+        res_nf = asyncio.run(
+            sc2.find_opponent_cascade(
+                "https://proxy.royaleapi.dev/v1",
+                "tok",
+                GeminiScanResult(
+                    opponent_name="Мами",
+                    clan_name="Без клана",
+                    league_medals=1400,
+                    model_used="gemini-3.5-flash-lite",
+                ),
+                GameMode.PATH_OF_LEGEND,
+                ocr_duration_ms=1200,
+            )
+        )
+        assert res_nf["status"] == "not_found_in_clans"
+        assert "Без клана • PoL пропущен (низкий рейтинг) • в кэше не найден" in res_nf["reason"]
+        assert res_nf["royale_api_url"].endswith("q=Mamu")
+        assert "PoL пропущен (<2000)" in res_nf["timings"]
+
+        # 4) Manual #tag lookup caches player and clears dedup cache -> next scan finds from cache
+        sc2.player_cache.upsert(
+            CachedPlayerEntry(tag="#MANUAL1", name="Mamu", clan_name="", trophies=7200, league_medals=1400)
+        )
+        sc2.clear_dedup_cache()
+        res_cached = asyncio.run(
+            sc2.find_opponent_cascade(
+                "https://proxy.royaleapi.dev/v1",
+                "tok",
+                GeminiScanResult(
+                    opponent_name="Мами",
+                    clan_name="Без клана",
+                    league_medals=1400,
+                    model_used="gemini-3.5-flash-lite",
+                ),
+                GameMode.PATH_OF_LEGEND,
+                ocr_duration_ms=1000,
+            )
+        )
+        assert res_cached["status"] == "found"
+        assert res_cached["match"].tag == "#MANUAL1"
+        assert res_cached["search_source"] == "Кэш игроков"
+
 
 

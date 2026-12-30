@@ -429,7 +429,12 @@ async def scan_screenshot(
             rec.search_diagnostic = enemy_res["reason"]
             rec.royale_api_url = enemy_res.get("royale_api_url")
             rec.bot_message = enemy_res["reason"]
-            rec.status_message = f"Не найден в кланах ({enemy_res['reason']})"
+            is_clanless_msg = enemy_res["reason"].startswith("Без клана")
+            rec.status_message = (
+                enemy_res["reason"]
+                if is_clanless_msg
+                else f"Не найден в кланах ({enemy_res['reason']})"
+            )
             public = store.publish(rec)
             return {
                 "ok": True,
@@ -441,7 +446,11 @@ async def scan_screenshot(
                 "timings": enemy_res.get("timings", ""),
                 "diagnostic": rec.search_diagnostic or "",
                 "royale_api_url": rec.royale_api_url,
-                "summary": f"🔎 Не найден в кланах: {enemy_res['searched_name']}",
+                "summary": (
+                    f"🔎 Без клана: {scan_res.opponent_name} (не найден)"
+                    if is_clanless_msg
+                    else f"🔎 Не найден в кланах: {enemy_res['searched_name']}"
+                ),
                 "state": public.model_dump(),
             }
 
@@ -458,6 +467,7 @@ async def scan_screenshot(
             rec.royale_api_url = enemy_res.get("royale_api_url")
             rec.bot_message = enemy_res["reason"]
             rec.status_message = enemy_res["reason"]
+            is_clanless_msg = enemy_res["reason"].startswith("Без клана")
             public = store.publish(rec)
             return {
                 "ok": True,
@@ -468,7 +478,11 @@ async def scan_screenshot(
                 "timings": enemy_res.get("timings", ""),
                 "diagnostic": rec.search_diagnostic or "",
                 "royale_api_url": rec.royale_api_url,
-                "summary": f"🤖 {scan_res.opponent_name}: вероятно ИИ-бот",
+                "summary": (
+                    f"🔎 Без клана: {scan_res.opponent_name} (не найден)"
+                    if is_clanless_msg
+                    else f"🤖 {scan_res.opponent_name}: вероятно ИИ-бот"
+                ),
                 "state": public.model_dump(),
             }
 
@@ -530,8 +544,9 @@ async def lookup_enemy_by_tag(room_id: str, body: TagLookupBody) -> dict[str, An
     if not token:
         raise HTTPException(status_code=400, detail="Не задан SUPERCELL_API_TOKEN")
     try:
+        medals = rec.last_scan_result.league_medals if rec.last_scan_result else None
         found = await supercell_client.fetch_opponent_by_tag(
-            rec.effective_base_url(), token, body.tag, rec.effective_mode
+            rec.effective_base_url(), token, body.tag, rec.effective_mode, league_medals=medals
         )
         rec.enemy_match = found["match"]
         rec.enemy_profile = found["profile"]

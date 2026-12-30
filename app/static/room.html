@@ -465,7 +465,7 @@
     <!-- Fallback: Not Found in Clans (RoyaleAPI + Paste #tag) -->
     <div id="fallbackSearchBox" class="advisor" style="display:none;background:rgba(37,99,235,0.14);border-color:rgba(96,165,250,0.6);">
       <div style="width:100%;">
-        <div style="font-weight:800;color:#93c5fd;font-size:14px;">🔎 Не найден в кланах</div>
+        <div id="fallbackTitleText" style="font-weight:800;color:#93c5fd;font-size:14px;">🔎 Не найден в кланах</div>
         <div id="fallbackDiagText" style="font-size:12px;color:#cbd5e1;margin:4px 0 9px;"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <a id="fallbackRapiLink" href="#" target="_blank" rel="noopener" class="btn primary" style="text-decoration:none;">🔎 Искать на RoyaleAPI</a>
@@ -760,12 +760,20 @@
       }
       if (roomState.is_not_found_in_clans) {
         const opp = roomState.last_scan_result?.opponent_name || 'Игрок';
-        drawPlaceholderBanner('🔎 Не найден в кланах: ' + opp, (roomState.search_diagnostic || 'Откройте RoyaleAPI в пульте').slice(0, 74), '#93c5fd');
+        const diag = roomState.search_diagnostic || 'Откройте RoyaleAPI в пульте';
+        const title = diag.startsWith('Без клана') ? '🔎 Без клана: ' + opp : '🔎 Не найден в кланах: ' + opp;
+        drawPlaceholderBanner(title, diag.slice(0, 74), '#93c5fd');
         return;
       }
       if (roomState.is_suspected_bot) {
         const opp = roomState.last_scan_result?.opponent_name || 'Противник';
-        drawPlaceholderBanner('🤖 Вероятно ИИ-бот: ' + opp, (roomState.bot_message || '').slice(0, 68), '#fb923c');
+        const msg = roomState.bot_message || roomState.search_diagnostic || '';
+        const isClanless = msg.startsWith('Без клана');
+        drawPlaceholderBanner(
+          isClanless ? '🔎 Без клана: ' + opp : '🤖 Вероятно ИИ-бот: ' + opp,
+          msg.slice(0, 74),
+          isClanless ? '#93c5fd' : '#fb923c'
+        );
         return;
       }
       if (!roomState.enemy_decks || roomState.enemy_decks.length === 0) {
@@ -1322,7 +1330,12 @@
       const fb = document.getElementById('fallbackSearchBox');
       if (st.is_not_found_in_clans || st.is_suspected_bot) {
         fb.style.display = 'flex';
-        document.getElementById('fallbackDiagText').textContent = st.search_diagnostic || st.bot_message || 'Не найден в кланах';
+        const diagText = st.search_diagnostic || st.bot_message || 'Не найден в кланах';
+        const titleEl = document.getElementById('fallbackTitleText');
+        if (titleEl) {
+          titleEl.textContent = diagText.startsWith('Без клана') ? '🔎 Без клана • не найден' : '🔎 Не найден в кланах';
+        }
+        document.getElementById('fallbackDiagText').textContent = diagText;
         const link = document.getElementById('fallbackRapiLink');
         if (st.royale_api_url) {
           link.href = st.royale_api_url;
