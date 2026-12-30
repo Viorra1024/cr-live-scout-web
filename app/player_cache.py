@@ -6,7 +6,12 @@ import threading
 import time
 from typing import Optional
 
-from .fuzzy_matcher import normalize_for_match, string_similarity
+from .fuzzy_matcher import (
+    best_nickname_similarity,
+    normalize_clan_name,
+    normalize_for_match,
+    string_similarity,
+)
 from .models import CachedPlayerEntry
 
 
@@ -87,12 +92,17 @@ class PlayerCache:
                 """
             ).fetchall()
 
+        soft_clan = normalize_clan_name(clan_name) if clan_name else ""
         scored: list[tuple[float, int, CachedPlayerEntry]] = []
         for tag, name, c_name, c_tag, tr, lm, upd in rows:
-            name_sim = string_similarity(opponent_name, name)
+            name_sim = best_nickname_similarity(opponent_name, name)
             if name_sim < 0.72:
                 continue
-            clan_sim = string_similarity(clan_name, c_name) if (clan_name and c_name) else 0.5
+            clan_sim = (
+                string_similarity(soft_clan, normalize_clan_name(c_name))
+                if (soft_clan and c_name)
+                else 0.5
+            )
             if clan_name and c_name and clan_sim < 0.45 and name_sim < 0.95:
                 continue
             medal_bonus = 0.0

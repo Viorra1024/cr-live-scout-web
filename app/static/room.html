@@ -1318,9 +1318,9 @@
         sw.innerHTML = '';
       }
 
-      // Fallback: Not found in clans (RoyaleAPI + #tag)
+      // Fallback: Not found in clans or suspected bot (diagnostics + RoyaleAPI + #tag)
       const fb = document.getElementById('fallbackSearchBox');
-      if (st.is_not_found_in_clans) {
+      if (st.is_not_found_in_clans || st.is_suspected_bot) {
         fb.style.display = 'flex';
         document.getElementById('fallbackDiagText').textContent = st.search_diagnostic || st.bot_message || 'Не найден в кланах';
         const link = document.getElementById('fallbackRapiLink');
@@ -1356,6 +1356,9 @@
       if (st.detected_mode_raw) metaParts.push(`OCR: ${st.detected_mode_raw}`);
       if (st.enemy_last_battle_age) metaParts.push(`бой ${st.enemy_last_battle_age}`);
       if (st.enemy_search_source) metaParts.push(st.enemy_search_source);
+      if (!st.is_not_found_in_clans && !st.is_suspected_bot && st.search_diagnostic) {
+        metaParts.push(st.search_diagnostic);
+      }
       document.getElementById('enemyMeta').textContent = metaParts.filter(Boolean).join(' • ');
 
       document.getElementById('myTitle').textContent = st.my_profile

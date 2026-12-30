@@ -13,11 +13,47 @@ _CYRILLIC_HOMOGLYPHS = {
     "Е": "E", "е": "e",
     "Н": "H",
     "К": "K", "к": "k",
-    "М": "M",
+    "М": "M", "м": "m",
     "О": "O", "о": "o",
     "Р": "P", "р": "p",
     "Т": "T",
     "Х": "X", "х": "x",
+}
+
+_CYRILLIC_TO_LATIN_VISUAL = {
+    "А": "A", "а": "a",
+    "В": "B", "в": "b",
+    "С": "C", "с": "c",
+    "Е": "E", "е": "e",
+    "Ё": "E", "ё": "e",
+    "Н": "H", "н": "h",
+    "І": "I", "і": "i",
+    "К": "K", "к": "k",
+    "М": "M", "м": "m",
+    "О": "O", "о": "o",
+    "Р": "P", "р": "p",
+    "Т": "T", "т": "t",
+    "Х": "X", "х": "x",
+    "У": "Y", "у": "y",
+    "И": "U", "и": "u",
+    "П": "N", "п": "n",
+}
+
+_LATIN_TO_CYRILLIC_VISUAL = {
+    "A": "А", "a": "а",
+    "B": "В", "b": "в",
+    "C": "С", "c": "с",
+    "E": "Е", "e": "е",
+    "H": "Н", "h": "н",
+    "K": "К", "k": "к",
+    "M": "М", "m": "м",
+    "O": "О", "o": "о",
+    "P": "Р", "p": "р",
+    "T": "Т", "t": "т",
+    "X": "Х", "x": "х",
+    "Y": "У", "y": "у",
+    "U": "И", "u": "и",
+    "I": "И", "i": "и",
 }
 
 
@@ -39,6 +75,38 @@ def normalize_homoglyphs(raw: str) -> str:
     if has_unambiguous_cyr and not has_latin:
         return trimmed
     return "".join(_CYRILLIC_HOMOGLYPHS.get(ch, ch) for ch in trimmed)
+
+
+def latinize_cyrillic_lookalikes(raw: str, i_as_i: bool = False) -> str:
+    out: list[str] = []
+    for ch in raw:
+        if i_as_i and ch == "и":
+            out.append("i")
+        elif i_as_i and ch == "И":
+            out.append("I")
+        else:
+            out.append(_CYRILLIC_TO_LATIN_VISUAL.get(ch, ch))
+    return "".join(out)
+
+
+def latin_to_cyrillic_lookalike(raw: str) -> Optional[str]:
+    if not any(_is_latin(ch) for ch in raw):
+        return None
+    changed = False
+    out: list[str] = []
+    for ch in raw:
+        mapped = _LATIN_TO_CYRILLIC_VISUAL.get(ch)
+        if mapped is not None:
+            out.append(mapped)
+            changed = True
+        else:
+            out.append(ch)
+    return "".join(out) if changed else None
+
+
+def normalize_clan_name(raw: str) -> str:
+    """Soft clan-name normalization: lowercase, no spaces/special chars, homoglyphs unified."""
+    return "".join(ch for ch in normalize_for_match(raw) if ch.isalnum())
 
 
 def detect_script_tag(raw: str, normalized: str) -> str:
@@ -99,12 +167,31 @@ def strip_edge_punctuation(raw: str) -> str:
     return normalize_homoglyphs(raw).strip(_EDGE_PUNCT)
 
 
+def build_latin_fallback_queries(raw: str) -> list[str]:
+    """
+    Generates clean Latin fallback queries when OCR returned Cyrillic lookalikes
+    (e.g. "Мами" -> ["Mamu", "Mami"]), returning [] for genuine Russian words (e.g. "Волки").
+    """
+    base = strip_edge_punctuation(raw)
+    if len(base) < 2:
+        base = (raw or "").strip()
+    if not base or not any(_is_cyrillic(ch) for ch in base):
+        return []
+    v1 = latinize_cyrillic_lookalikes(base, i_as_i=False)
+    v2 = latinize_cyrillic_lookalikes(base, i_as_i=True)
+    return [
+        v for v in dict.fromkeys([v1, v2])
+        if v and v != base and not any(_is_cyrillic(ch) for ch in v)
+    ]
+
+
 def build_nickname_variants(raw_name: str) -> list[str]:
     """
-    Returns up to 3 nickname variants for OCR punctuation resilience:
+    Returns nickname variants for OCR punctuation and Cyrillic/Latin lookalike resilience:
     1) original normalized ("iaagooabee.")
     2) stripped edge punctuation ("iaagooabee")
-    3) trailing '.' replaced with '_' ("iaagooabee_")
+    3) trailing '.' <-> '_' swap ("iaagooabee_")
+    4) if Cyrillic letters are present, Latinized lookalike variants (e.g. "Мами" -> "Mamu", "Mami")
     """
     norm = normalize_homoglyphs(raw_name).strip()
     if not norm:
@@ -117,6 +204,19 @@ def build_nickname_variants(raw_name: str) -> list[str]:
         dot_to_under = norm[:-1] + "_"
         if dot_to_under.strip() and dot_to_under not in variants:
             variants.append(dot_to_under)
+    elif norm.endswith("_"):
+        under_to_dot = norm[:-1] + "."
+        if under_to_dot.strip() and under_to_dot not in variants:
+            variants.append(under_to_dot)
+    if any(_is_cyrillic(ch) for ch in norm):
+        base_variants = list(variants)
+        for v in base_variants:
+            lat_u = latinize_cyrillic_lookalikes(v, i_as_i=False)
+            if lat_u != v and lat_u not in variants:
+                variants.append(lat_u)
+            lat_i = latinize_cyrillic_lookalikes(v, i_as_i=True)
+            if lat_i != v and lat_i not in variants:
+                variants.append(lat_i)
     return variants
 
 
@@ -160,14 +260,10 @@ def string_similarity(a: str, b: str) -> float:
 
 
 def best_nickname_similarity(target_name: str, candidate_name: str) -> float:
-    """Maximum similarity across all 3 nickname punctuation variants vs candidate and its stripped base."""
+    """Maximum similarity across all punctuation and Cyrillic/Latin lookalike variants symmetrically."""
     target_variants = build_nickname_variants(target_name)
-    if not target_variants:
-        return 0.0
-    cand_norm = normalize_homoglyphs(candidate_name).strip()
-    cand_stripped = strip_edge_punctuation(candidate_name)
-    cand_variants = [v for v in dict.fromkeys([cand_norm, cand_stripped]) if v]
-    if not cand_variants:
+    cand_variants = build_nickname_variants(candidate_name)
+    if not target_variants or not cand_variants:
         return 0.0
     return max(string_similarity(tv, cv) for tv in target_variants for cv in cand_variants)
 
@@ -180,23 +276,33 @@ def rank_clans(
 ) -> list[ClanCandidate]:
     """
     Two-wave clan ranking: exactMatch -> similarity bucket -> clanScore -> membersCount.
-    Never drops all clans when min_members leaves 0 results — falls back to ALL raw_clans.
+    Uses soft clan normalization and falls back to ALL raw_clans if min_members leaves 0 results.
     """
     if not raw_clans:
         return []
     norm_target = normalize_for_match(target_clan_name)
+    soft_target = normalize_clan_name(target_clan_name)
     filtered = [c for c in raw_clans if c.members_count >= min_members]
     pool = filtered if filtered else raw_clans
     scored: list[ClanCandidate] = []
     for clan in pool:
-        name_sim = string_similarity(target_clan_name, clan.name)
+        soft_clan = normalize_clan_name(clan.name)
+        name_sim = max(
+            string_similarity(target_clan_name, clan.name),
+            string_similarity(soft_target, soft_clan) if (soft_target and soft_clan) else 0.0,
+        )
         member_factor = min(max(clan.members_count, 0), 50) / 50.0
         combined = name_sim * 0.78 + member_factor * 0.22
         scored.append(clan.model_copy(update={"similarity_score": combined}))
 
     scored.sort(
         key=lambda c: (
-            1 if (norm_target and normalize_for_match(c.name) == norm_target) else 0,
+            1
+            if (
+                (norm_target and normalize_for_match(c.name) == norm_target)
+                or (soft_target and normalize_clan_name(c.name) == soft_target)
+            )
+            else 0,
             int(c.similarity_score * 20),
             c.clan_score,
             c.members_count,
@@ -214,10 +320,13 @@ def is_confident_wave1_match(
 ) -> bool:
     if match is None:
         return False
-    norm_member = normalize_for_match(match.name)
-    norm_member_stripped = normalize_for_match(strip_edge_punctuation(match.name))
+    member_norm_variants = {
+        normalize_for_match(v)
+        for v in build_nickname_variants(match.name)
+        if normalize_for_match(v)
+    }
     exact_hit = any(
-        normalize_for_match(v) in (norm_member, norm_member_stripped)
+        normalize_for_match(v) in member_norm_variants
         for v in build_nickname_variants(target_name)
         if normalize_for_match(v)
     )

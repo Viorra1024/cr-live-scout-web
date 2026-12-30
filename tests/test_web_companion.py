@@ -377,3 +377,233 @@ def test_punctuation_clan_fallback_errors_and_timings():
     assert format_clan_api_error(httpx.ReadTimeout("timed out")) == "Таймаут кланов"
     assert format_stage_timings(1100, 700, 200) == "OCR 1.1с • Кланы 0.7с • PoL 0.2с"
 
+
+def test_header_crop_compression_bounds():
+    from app.image_processor import JPEG_QUALITY, MAX_TARGET_WIDTH, MIN_TARGET_WIDTH, crop_and_encode_header
+
+    assert MIN_TARGET_WIDTH == 720
+    assert MAX_TARGET_WIDTH == 800
+    assert JPEG_QUALITY == 72
+
+    big = Image.new("RGB", (1200, 2600), color=(20, 40, 80))
+    buf = io.BytesIO()
+    big.save(buf, format="PNG")
+    out_bytes = crop_and_encode_header(buf.getvalue())
+    with Image.open(io.BytesIO(out_bytes)) as res:
+        assert res.format == "JPEG"
+        assert res.width <= 800
+        assert res.width >= 720
+
+
+def test_gemini_model_priority_cooldown_and_prompt(monkeypatch):
+    import asyncio
+    import httpx
+    from app.gemini_client import GeminiClient, OCR_PROMPT, parse_and_rank_models
+
+    assert "не путай нижнее подчёркивание '_' с точкой '.'" in OCR_PROMPT
+    assert "НЕ возвращай кириллические двойники" in OCR_PROMPT
+
+    ranked = parse_and_rank_models(
+        {
+            "models": [
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            ]
+        }
+    )
+    assert ranked == [
+        "gemini-3.5-flash-lite",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-flash",
+    ]
+
+    gc = GeminiClient(timeout=8.0, cooldown_sec=300.0)
+    calls: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = str(payload)
+
+        def json(self) -> dict:
+            return self._payload
+
+    async def _fake_get(self, url, params=None, timeout=None):
+        return _FakeResp(
+            200,
+            {
+                "models": [
+                    {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3.7-flash", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            },
+        )
+
+    async def _fake_post(self, url, params=None, json=None, timeout=None):
+        model = url.split("/models/")[1].split(":")[0]
+        calls.append(model)
+        if model == "gemini-3.5-flash-lite":
+            return _FakeResp(429, {"error": {"message": "Quota exceeded"}})
+        return _FakeResp(
+            200,
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"opponent_name":"Mamu","clan_name":"RestoDelBarrio","trophies":8500,"league_medals":null,"name_hidden":false,"detected_mode":"ladder"}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+
+    # First call hits 429 on 3.5-flash-lite -> marks cooldown and succeeds on 3.7-flash
+    r1 = asyncio.run(gc.scan_top_bar("k1", b"frame-1"))
+    assert r1.opponent_name == "Mamu"
+    assert "gemini-3.7-flash" in r1.model_used
+    assert "gemini-3.5-flash-lite: HTTP 429" in r1.model_used
+    assert gc.is_model_available("k1", "gemini-3.5-flash-lite") is False
+
+    # Second call with a new frame skips 3.5-flash-lite completely
+    calls.clear()
+    r2 = asyncio.run(gc.scan_top_bar("k1", b"frame-2"))
+    assert r2.model_used == "gemini-3.7-flash"
+    assert calls == ["gemini-3.7-flash"]
+
+
+def test_cyrillic_latin_and_underscore_variants_matching():
+    from app.fuzzy_matcher import (
+        best_nickname_similarity,
+        build_latin_fallback_queries,
+        build_nickname_variants,
+        is_confident_wave1_match,
+        normalize_clan_name,
+    )
+
+    assert "iaagooabee." in build_nickname_variants("iaagooabee_")
+    assert "iaagooabee" in build_nickname_variants("iaagooabee_")
+    assert build_latin_fallback_queries("Мами") == ["Mamu", "Mami"]
+    assert build_latin_fallback_queries("Волки") == []
+    assert best_nickname_similarity("Мами", "Mamu") == 1.0
+    assert best_nickname_similarity("Mamu", "Мами") == 1.0
+    assert best_nickname_similarity("Мами", "Mami") == 1.0
+    assert normalize_clan_name("Aka tsuki!") == "akatsuki"
+
+    assert is_confident_wave1_match(
+        "Мами",
+        8500,
+        ClanMemberMatch(
+            tag="#1",
+            name="Mamu",
+            trophies=8520,
+            clan_name="RestoDelBarrio",
+            clan_tag="#C1",
+            match_score=1.0,
+        ),
+    )
+
+    pol_hit = find_best_pol_leaderboard_match(
+        "Мами",
+        1800,
+        [PolLeaderboardEntry(tag="#POL1", name="Mamu", elo_rating=1805, clan_name="RestoDelBarrio")],
+    )
+    assert pol_hit is not None and pol_hit.tag == "#POL1"
+
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        pc = PlayerCache(db_path=tmp.name)
+        pc.upsert(CachedPlayerEntry(tag="#M1", name="Mamu", clan_name="Resto Del Barrio", trophies=8500))
+        cands = pc.find_candidates("Мами", "RestoDelBarrio", 8500, None)
+        assert len(cands) == 1 and cands[0].tag == "#M1"
+
+
+def test_popular_clans_wave2_min_members_fallback_and_transparent_errors(monkeypatch):
+    import asyncio
+    from app.supercell_client import SupercellClient
+
+    sc = SupercellClient()
+    seen_calls: list[tuple[str, int, int | None]] = []
+
+    async def _fake_search_clans(client, base_url, token, clan_name, limit, min_members=None):
+        seen_calls.append((clan_name, limit, min_members))
+        if limit == 20:
+            return [
+                ClanCandidate(tag=f"#C{i}", name="Akatsuki", members_count=30 + (i % 10), clan_score=50000 - i * 100)
+                for i in range(12)
+            ]
+        # Wave 2: return [] when min_members=15 so fallback to unfiltered request is exercised
+        if min_members == 15:
+            return []
+        return [ClanCandidate(tag="#C99", name="Akatsuki", members_count=4, clan_score=12000)]
+
+    async def _fake_members(client, base_url, token, clan, opponent_name, target_trophies):
+        return []
+
+    async def _fake_rapi(client, opponent_name):
+        return [], False
+
+    monkeypatch.setattr(sc, "_search_clans", _fake_search_clans)
+    monkeypatch.setattr(sc, "_get_clan_members_scored", _fake_members)
+    monkeypatch.setattr(sc, "_search_royaleapi_by_name", _fake_rapi)
+
+    res_pop = asyncio.run(
+        sc.find_opponent_cascade(
+            "https://proxy.royaleapi.dev/v1",
+            "tok",
+            GeminiScanResult(opponent_name="Мами", clan_name="Akatsuki", model_used="gemini-3.5-flash-lite"),
+            GameMode.LADDER,
+            ocr_duration_ms=1400,
+        )
+    )
+    assert res_pop["status"] == "not_found_in_clans"
+    assert ("Akatsuki", 50, 15) in seen_calls
+    assert ("Akatsuki", 50, None) in seen_calls
+    assert res_pop["royale_api_url"].endswith("q=Mamu")
+    assert "gemini-3.5-flash-lite" in res_pop["timings"]
+    assert "Кланы" in res_pop["timings"]
+    assert "проверено 11" in res_pop["timings"]
+
+    # Transparent HTTP 403 error (never swallowed)
+    async def _fake_403(client, base_url, token, clan_name, limit, min_members=None):
+        raise RuntimeError("Supercell /clans HTTP 403: accessDenied")
+
+    monkeypatch.setattr(sc, "_search_clans", _fake_403)
+    res_err = asyncio.run(
+        sc.find_opponent_cascade(
+            "https://proxy.royaleapi.dev/v1",
+            "tok",
+            GeminiScanResult(opponent_name="TestPlayer", clan_name="SomeClan", model_used="gemini-3.5-flash-lite"),
+            GameMode.LADDER,
+            ocr_duration_ms=900,
+        )
+    )
+    assert res_err["status"] == "not_found_in_clans"
+    assert "Ошибка API: HTTP 403" in res_err["reason"]
+    assert "проверено 0" in res_err["timings"]
+    assert "gemini-3.5-flash-lite" in res_err["timings"]
+
+
+def test_format_stage_timings_with_model_and_clans_count():
+    from app.supercell_client import format_stage_timings
+
+    assert (
+        format_stage_timings(1400, 800, 200, ocr_model="gemini-3.5-flash-lite", clans_checked=12)
+        == "OCR 1.4с [gemini-3.5-flash-lite] • Кланы 0.8с (проверено 12) • PoL 0.2с"
+    )
+    assert "0 игроков" in format_stage_timings(royaleapi_ms=2500, royaleapi_found=0)
+    assert "найдено 18, совпал 0" in format_stage_timings(royaleapi_ms=2500, royaleapi_found=18)
+
+

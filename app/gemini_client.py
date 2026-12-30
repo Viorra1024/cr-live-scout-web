@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -14,11 +15,16 @@ from .models import GeminiScanResult
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 MODEL_CACHE_TTL_SEC = 15 * 60
 OCR_CACHE_TTL_SEC = 60.0
+MODEL_COOLDOWN_SEC = 5 * 60.0
+PRIMARY_OCR_MODEL = "gemini-3.5-flash-lite"
+PER_MODEL_TIMEOUT = httpx.Timeout(connect=4.0, read=8.0, write=5.0, pool=5.0)
+DISCOVERY_TIMEOUT = httpx.Timeout(connect=3.0, read=4.0, write=4.0, pool=4.0)
 FALLBACK_MODELS = [
+    PRIMARY_OCR_MODEL,
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
-    "gemini-2.0-flash-lite",
-    "gemini-2.0-flash",
 ]
 _EXCLUDED_TOKENS = (
     "embedding", "aqa", "imagen", "veo", "tts", "audio",
@@ -46,10 +52,11 @@ OCR_PROMPT = (
     '{"opponent_name": "", "clan_name": "", "trophies": null, "league_medals": null, "name_hidden": false, "detected_mode": "clan_war"}\n'
     "Rules:\n"
     "- Preserve exact spelling, symbols, spaces, and capitalization of opponent_name and clan_name.\n"
-    "- Обращай особое внимание на знаки препинания в конце ника: не путай нижнее подчёркивание '_' с точкой '.', тире '-' или запятой. "
-    "Для латинских/смешанных слов возвращай ASCII-латиницу, не подменяй P, E, K, A, C, T, H, X, M, O на кириллицу.\n"
-    "- If characters could visually be either Latin or Cyrillic (e.g. P.E.K.K.A, E, o, A, C, T, H, X, M, K, B), "
-    "default to Latin (ASCII) unless the rest of the word is clearly Russian/Cyrillic.\n"
+    "- Обращай особое внимание на знаки препинания в конце ника: не путай нижнее подчёркивание '_' с точкой '.', тире '-' или запятой.\n"
+    "- Даже если интерфейс игры на русском, но ник или клан похожи на латиницу (ASCII), НЕ возвращай кириллические двойники "
+    "(А, В, С, Е, Н, К, М, О, Р, Т, Х, а, е, м, о, р, с, т, х, и вместо u). По умолчанию выбирай латиницу.\n"
+    "- Even if the game UI is in Russian, when the clan or nickname looks like Latin ASCII (e.g. clan «RestoDelBarrio» -> "
+    "nickname «Mamu», NOT Cyrillic «Мами»), default to Latin ASCII.\n"
     '- If clan name is missing or "No Clan", set "clan_name": "".\n'
     "- trophies and league_medals must be integers or null."
 )
@@ -58,13 +65,21 @@ OCR_PROMPT = (
 def model_priority_score(model_id: str) -> int:
     low = model_id.lower()
     score = 0
+    if low == PRIMARY_OCR_MODEL:
+        score += 2000
+    elif low.startswith(f"{PRIMARY_OCR_MODEL}-"):
+        score += 1900
+    elif low == "gemini-3.7-flash":
+        score += 1800
+    elif low == "gemini-3.8-flash":
+        score += 1700
     m = _VERSION_RE.search(low)
     if m:
         major = int(m.group(1))
         minor = int(m.group(2)) if m.group(2) else 0
         score += major * 100 + minor * 10
     if "flash-lite" in low:
-        score += 45
+        score += 200
     elif "flash" in low:
         score += 30
     if "preview" not in low and "exp" not in low:
@@ -164,10 +179,35 @@ def parse_scan_json(raw_text: str, model_used: str) -> GeminiScanResult:
 
 
 class GeminiClient:
-    def __init__(self, timeout: float = 20.0) -> None:
-        self._timeout = timeout
+    def __init__(
+        self,
+        timeout: float | httpx.Timeout = PER_MODEL_TIMEOUT,
+        cooldown_sec: float = MODEL_COOLDOWN_SEC,
+    ) -> None:
+        if isinstance(timeout, (int, float)):
+            val = float(timeout)
+            self._timeout = httpx.Timeout(connect=min(4.0, val), read=val, write=5.0, pool=5.0)
+        else:
+            self._timeout = timeout
+        self._cooldown_sec = cooldown_sec
         self._model_cache: dict[str, tuple[list[str], float]] = {}
         self._ocr_cache: dict[str, tuple[GeminiScanResult, float]] = {}
+        self._model_unavailable_until: dict[tuple[str, str], float] = {}
+
+    def mark_model_unavailable(self, api_key: str, model: str, now: Optional[float] = None) -> None:
+        ts = time.time() if now is None else now
+        self._model_unavailable_until[(api_key.strip(), model)] = ts + self._cooldown_sec
+
+    def is_model_available(self, api_key: str, model: str, now: Optional[float] = None) -> bool:
+        ts = time.time() if now is None else now
+        key = (api_key.strip(), model)
+        until = self._model_unavailable_until.get(key)
+        if until is None:
+            return True
+        if ts >= until:
+            self._model_unavailable_until.pop(key, None)
+            return True
+        return False
 
     async def resolve_candidate_models(self, client: httpx.AsyncClient, api_key: str) -> list[str]:
         now = time.time()
@@ -177,13 +217,18 @@ class GeminiClient:
 
         discovered: list[str] = []
         try:
-            resp = await client.get(f"{GEMINI_BASE_URL}/models", params={"key": api_key})
+            resp = await client.get(
+                f"{GEMINI_BASE_URL}/models",
+                params={"key": api_key},
+                timeout=DISCOVERY_TIMEOUT,
+            )
             if resp.status_code == 200:
                 discovered = parse_and_rank_models(resp.json())
         except Exception:
             discovered = []
 
-        merged = list(dict.fromkeys(discovered + FALLBACK_MODELS))
+        merged = list(dict.fromkeys(FALLBACK_MODELS + discovered))
+        merged.sort(key=lambda mid: (-model_priority_score(mid), len(mid)))
         if discovered:
             self._model_cache[api_key] = (merged, now)
         return merged
@@ -218,25 +263,46 @@ class GeminiClient:
 
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             models = await self.resolve_candidate_models(client, clean_key)
+            now_check = time.time()
+            available = [m for m in models if self.is_model_available(clean_key, m, now_check)]
+            candidates = available if available else models
             last_error: Exception = RuntimeError("Нет доступных моделей Gemini")
+            failed_notes: list[str] = []
 
-            for model in models:
+            for model in candidates[:4]:
                 url = f"{GEMINI_BASE_URL}/models/{model}:generateContent"
                 try:
-                    resp = await client.post(url, params={"key": clean_key}, json=payload)
+                    resp = await client.post(
+                        url,
+                        params={"key": clean_key},
+                        json=payload,
+                        timeout=self._timeout,
+                    )
+                except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
+                    self.mark_model_unavailable(clean_key, model)
+                    failed_notes.append(f"{model}: таймаут")
+                    last_error = RuntimeError(f"Gemini {model}: таймаут ({exc})")
+                    continue
                 except Exception as exc:
+                    failed_notes.append(f"{model}: {type(exc).__name__}")
                     last_error = exc
                     continue
 
                 if resp.status_code == 200:
                     text = extract_candidate_text(resp.json())
                     if not text:
+                        failed_notes.append(f"{model}: пустой ответ")
                         last_error = RuntimeError(f"Gemini {model} HTTP 200 пустой текст")
                         continue
-                    parsed = parse_scan_json(text, model)
+                    model_label = (
+                        model
+                        if not failed_notes
+                        else f"{model} (после {', '.join(failed_notes)})"
+                    )
+                    parsed = parse_scan_json(text, model_label)
                     if not parsed.name_hidden and not parsed.opponent_name:
                         raise RuntimeError(
-                            f"Модель {model} не нашла ник. Сырой ответ: {parsed.raw_response[:260]}"
+                            f"Модель {model_label} не нашла ник. Сырой ответ: {parsed.raw_response[:260]}"
                         )
                     self._ocr_cache[frame_hash] = (parsed, time.time())
                     return parsed
@@ -249,5 +315,10 @@ class GeminiClient:
                 last_error = RuntimeError(f"Gemini {model} HTTP {resp.status_code}: {err_msg}")
                 if resp.status_code in (401, 403):
                     raise last_error
+                if resp.status_code in (429, 503):
+                    self.mark_model_unavailable(clean_key, model)
+                failed_notes.append(f"{model}: HTTP {resp.status_code}")
 
+            if failed_notes:
+                raise RuntimeError(f"Gemini OCR: {'; '.join(failed_notes)}") from last_error
             raise last_error
